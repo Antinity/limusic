@@ -13,12 +13,19 @@
 		UserBlock01Icon,
 		BookmarkAdd02Icon,
 		BookmarkCheck02Icon,
-		ArrowRight01Icon
+		ArrowRight01Icon,
+		MoreHorizontalIcon
 	} from '@hugeicons/core-free-icons';
 	import LimusicLoader from '$lib/components/LimusicLoader.svelte';
 	import TrackRow from '$lib/components/TrackRow.svelte';
 	import ErrorState from '$lib/components/ErrorState.svelte';
 	import Shelf from '$lib/components/Shelf.svelte';
+	import SpStickyBar from '$lib/components/spotify/SpStickyBar.svelte';
+	import SpEntityHeader from '$lib/components/spotify/SpEntityHeader.svelte';
+	import SpPlayButton from '$lib/components/spotify/SpPlayButton.svelte';
+	import SpShelf from '$lib/components/spotify/SpShelf.svelte';
+	import { spotifyMode } from '$lib/spotify.svelte';
+	import { thumb } from '$lib/thumb';
 	import * as api from '$lib/api';
 	import type { ArtistPage, BrowseItem, PlaylistPage } from '$lib/api';
 	import {
@@ -53,6 +60,31 @@
 	// Saved to the library on this machine (the signed-out counterpart of subscribing).
 	const savedHere = $derived(isSaved(id));
 
+	// Spotify mode: the colour the header took from the banner (the scrolled bar paints with it),
+	// the big play button that bar watches, and whether Popular shows ten rows instead of five.
+	let spColor = $state<string | null>(null);
+	let spPlayEl = $state<HTMLElement | null>(null);
+	let popularOpen = $state(false);
+	const listeners = $derived(artist?.monthlyListeners || artist?.subscribers);
+	// The queue is this artist's when it came from the top songs: the whole playlist (shuffle passes
+	// its id) or the rows on this page (no id, so it goes by the name `playFrom` gave it).
+	const fromHere = $derived.by(() => {
+		const q = playback.queue;
+		if (!artist || !q.items[q.currentIndex]) return false;
+		if (artist.topSongsId && q.sourceId === artist.topSongsId) return true;
+		return !q.sourceId && !!artist.name && q.sourceName === artist.name;
+	});
+	const spPlaying = $derived(fromHere && !playback.paused);
+
+	// The big green button: pause or resume while the artist is playing, else the top songs from the
+	// top. An artist with none gets their radio, the closest thing to "play this artist".
+	function spPlay() {
+		if (!artist) return;
+		if (fromHere) return void api.togglePause();
+		if (artist.topSongs.length) playFrom(asItem(), artist.topSongs, 0);
+		else startRadio('artist', id, artist.name);
+	}
+
 	async function load(cid: string) {
 		const key = `artist:${cid}`;
 		const hit = getCached<ArtistPage>(key);
@@ -66,6 +98,7 @@
 		}
 		error = null;
 		expanded = false;
+		popularOpen = false;
 		appearsOn = getCached<BrowseItem[]>(`appears:${cid}`) ?? [];
 		try {
 			const fresh = await api.getArtist(cid);
@@ -183,6 +216,8 @@
 	<div class="flex h-full items-center justify-center"><LimusicLoader /></div>
 {:else if error}
 	<div class="p-6"><ErrorState message={error} onRetry={() => load(id)} /></div>
+{:else if artist && spotifyMode.on}
+	{@render spotifyPage(artist)}
 {:else if artist}
 	<!-- Hero -->
 	<div class="content-in relative flex min-h-[45vh] flex-col justify-end overflow-hidden">
@@ -336,6 +371,18 @@
 		style={anchor.style}
 		{@attach fitMenu(anchor)}
 	>
+		<!-- Spotify mode has no Radio button in its action bar, so the artist's mix lives here. -->
+		{#if spotifyMode.on}
+			<button
+				class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
+				onclick={() => {
+					menuOpen = false;
+					startRadio('artist', id, artist?.name);
+				}}
+			>
+				<HugeiconsIcon icon={Radio02Icon} class="h-4 w-4" /> {t('common.radio')}
+			</button>
+		{/if}
 		<button
 			class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
 			onclick={() => {
@@ -367,3 +414,162 @@
 		{/if}
 	</div>
 {/if}
+
+<!-- Spotify mode: the banner with the name over it, the action bar and Popular on the banner's
+     colour, then a shelf per carousel and the About card. Every action is the regular page's. -->
+{#snippet spListeners()}{listeners}{/snippet}
+
+{#snippet spotifyPage(a: ArtistPage)}
+	{@const songs = a.topSongs.slice(0, popularOpen ? 10 : 5)}
+	<div class="content-in pb-8">
+		<SpStickyBar
+			title={a.name ?? ''}
+			color={spColor}
+			sentinel={spPlayEl}
+			playing={spPlaying}
+			playLabel={spPlaying ? t('player.pause') : t('a11y.play_item', { title: a.name ?? '' })}
+			onplay={spPlay}
+		/>
+		<SpEntityHeader
+			variant="banner"
+			title={a.name ?? ''}
+			image={a.thumbnail ?? a.avatar}
+			meta={listeners ? spListeners : undefined}
+			bind:color={spColor}
+		>
+			<div class="flex items-center gap-6 p-6">
+				<div bind:this={spPlayEl}>
+					<SpPlayButton
+						size="lg"
+						playing={spPlaying}
+						label={spPlaying ? t('player.pause') : t('a11y.play_item', { title: a.name ?? '' })}
+						onclick={spPlay}
+					/>
+				</div>
+				<button
+					class="flex size-8 cursor-pointer items-center justify-center text-[#b3b3b3] transition-[transform,color] duration-100 hover:text-white disabled:cursor-default disabled:opacity-50"
+					onclick={shuffle}
+					disabled={!a.topSongs.length || shuffleBusy}
+					aria-label={t('common.shuffle')}
+					title={t('common.shuffle')}
+				>
+					{#if shuffleBusy}
+						<LimusicLoader class="h-6 w-6" />
+					{:else}
+						<HugeiconsIcon icon={ShuffleIcon} class="h-7 w-7" />
+					{/if}
+				</button>
+				<!-- Following is subscribing when signed in, saving to the library on this machine when
+				     not: the same two paths as the regular page's button. -->
+				{#if auth.account?.signedIn}
+					<button
+						class="h-8 shrink-0 cursor-pointer rounded-full border border-[#7c7c7c] px-4 text-sm font-bold text-white transition-[transform,border-color] duration-100 hover:border-white disabled:opacity-60"
+						onclick={toggleSub}
+						disabled={subBusy}
+					>
+						{subscribed ? t('spotify.following') : t('spotify.follow')}
+					</button>
+				{:else}
+					<button
+						class="h-8 shrink-0 cursor-pointer rounded-full border border-[#7c7c7c] px-4 text-sm font-bold text-white transition-[transform,border-color] duration-100 hover:border-white"
+						onclick={() =>
+							toast.success(toggleSaved(asItem()) ? t('library.in_library') : t('common.remove'))}
+					>
+						{savedHere ? t('spotify.following') : t('spotify.follow')}
+					</button>
+				{/if}
+				<button
+					class="flex size-8 cursor-pointer items-center justify-center text-[#b3b3b3] transition-[transform,color] duration-100 hover:text-white"
+					onclick={openMenu}
+					aria-label={t('common.more')}
+					title={t('common.more')}
+				>
+					<HugeiconsIcon icon={MoreHorizontalIcon} class="h-7 w-7" />
+				</button>
+			</div>
+
+			{#if songs.length}
+				<section class="px-6">
+					<h2 class="mb-4 text-2xl font-bold tracking-[-0.01em] text-white">
+						<!-- The heading opens the whole top-songs playlist, the regular page's "See all". -->
+						{#if a.topSongsId}
+							<button class="cursor-pointer hover:underline" onclick={() => goto(`/playlist/${a.topSongsId}`)}>
+								{t('spotify.artist.popular')}
+							</button>
+						{:else}
+							{t('spotify.artist.popular')}
+						{/if}
+					</h2>
+					{#each songs as song, i (song.video_id + i)}
+						<TrackRow
+							{song}
+							index={i}
+							showPlayCount
+							active={song.video_id === nowId}
+							onplay={() => playFrom(asItem(), a.topSongs, i)}
+							onAdd={() => openAddToPlaylist(song)}
+						/>
+					{/each}
+					<!-- Five rows open up to ten; with only five, "See more" is the full playlist. -->
+					{#if a.topSongs.length > 5}
+						<button
+							class="mt-4 cursor-pointer text-sm font-bold text-[#b3b3b3] hover:text-white"
+							onclick={() => (popularOpen = !popularOpen)}
+						>
+							{popularOpen ? t('spotify.artist.show_less') : t('spotify.artist.see_more')}
+						</button>
+					{:else if a.topSongsId}
+						<button
+							class="mt-4 cursor-pointer text-sm font-bold text-[#b3b3b3] hover:text-white"
+							onclick={() => goto(`/playlist/${a.topSongsId}`)}
+						>
+							{t('spotify.artist.see_more')}
+						</button>
+					{/if}
+				</section>
+			{/if}
+		</SpEntityHeader>
+
+		<div class="mt-6 flex flex-col gap-6 px-6">
+			{#each a.sections as section, i (i + ':' + section.title)}
+				<SpShelf
+					title={section.title}
+					items={section.items}
+					onMore={section.moreBrowseId ? () => showMore(section) : undefined}
+				/>
+			{/each}
+
+			{#if appearsOn.length}
+				<SpShelf title={t('artist.appears_on')} items={appearsOn} />
+			{/if}
+
+			{#if a.description}
+				{@const image = a.thumbnail ?? a.avatar}
+				<section class="flex flex-col gap-4">
+					<h2 class="text-2xl font-bold tracking-[-0.01em] text-white">{t('spotify.artist.about')}</h2>
+					<div class="relative max-w-[42rem] overflow-hidden rounded-lg bg-[#282828]">
+						{#if image}
+							<img
+								src={thumb(image, 1200)}
+								alt=""
+								class="absolute inset-0 h-full w-full object-cover object-[50%_25%]"
+								loading="lazy"
+							/>
+						{/if}
+						<div class="absolute inset-0 bg-[linear-gradient(rgb(0_0_0/0.25),rgb(0_0_0/0.8))]"></div>
+						<div class="relative flex min-h-[20rem] flex-col justify-end gap-3 p-6 text-white sm:p-10">
+							{#if listeners}<p class="text-base font-bold">{listeners}</p>{/if}
+							<p class="text-base text-white/90 {expanded ? '' : 'line-clamp-3'}">{a.description}</p>
+							<button
+								class="cursor-pointer self-start text-sm font-bold hover:underline"
+								onclick={() => (expanded = !expanded)}
+							>
+								{expanded ? t('spotify.artist.show_less') : t('common.show_more')}
+							</button>
+						</div>
+					</div>
+				</section>
+			{/if}
+		</div>
+	</div>
+{/snippet}

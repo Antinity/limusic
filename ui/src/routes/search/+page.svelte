@@ -35,6 +35,12 @@
 	import TrackRowSkeleton from '$lib/components/TrackRowSkeleton.svelte';
 	import TrackSelectionBar from '$lib/components/TrackSelectionBar.svelte';
 	import TrackSelectButton from '$lib/components/TrackSelectButton.svelte';
+	import ExplicitIcon from '$lib/components/ExplicitIcon.svelte';
+	import LogoMark from '$lib/components/LogoMark.svelte';
+	import SpCard from '$lib/components/spotify/SpCard.svelte';
+	import SpPlayButton from '$lib/components/spotify/SpPlayButton.svelte';
+	import SpShelf from '$lib/components/spotify/SpShelf.svelte';
+	import { spotifyMode } from '$lib/spotify.svelte';
 	import { trackSelection, type TrackSelection } from '$lib/selection.svelte';
 	import * as api from '$lib/api';
 	import type { BrowseItem, Mood, MoodSection, SearchResults, SongItem } from '$lib/api';
@@ -47,9 +53,10 @@
 		openAddToPlaylist,
 		personal,
 		playSong,
-		playback
+		playback,
+		startRadio
 	} from '$lib/player.svelte';
-	import { asSong } from '$lib/browse';
+	import { asSong, openItem, playItem } from '$lib/browse';
 	import { appIcon } from '$lib/appicon.svelte';
 	import { thumb } from '$lib/thumb';
 	import { currentLocale, t } from '$lib/i18n.svelte';
@@ -74,12 +81,20 @@
 	// The query of the most recent runSearch call, so an older in-flight one can't clobber it.
 	let latest = '';
 
-	async function runSearch() {
+	// Spotify mode's titlebar field searches as you type, so a query typed there only counts, in
+	// recent searches and in the account's YouTube history (#203), once the user commits to it: Enter,
+	// or a click on one of its results. `uncommitted` is the query on screen that ran unrecorded, and
+	// `submitted` what Enter sent, so the navigation it causes isn't taken for more typing.
+	let uncommitted = '';
+	let submitted: string | null = null;
+
+	async function runSearch(record = true) {
 		if (!query.trim()) return;
 		const q = query;
 		latest = q;
 		lastQuery = q;
-		noteSearch(q);
+		uncommitted = record ? '' : q;
+		if (record) noteSearch(q);
 		const key = `search:${q}`;
 		const hit = getCached<Cached>(key);
 		if (hit) {
@@ -98,7 +113,7 @@
 			const [fresh, freshSongs, freshVideos] = await Promise.all([
 				// The one search the user actually asked for, so this is the one that goes to
 				// YouTube signed in and lands in their search history (#203).
-				api.searchAll(q, true),
+				api.searchAll(q, record),
 				// Not recorded: the unfiltered search above already wrote this query to the
 				// account's history, and recording it twice is two entries for one search.
 				api.search(q, false).catch(() => [] as SongItem[]),
@@ -116,6 +131,42 @@
 		} finally {
 			if (latest === q) searching = false;
 		}
+	}
+
+	/** The search on screen ran unrecorded (typed into the titlebar): record it now. The history
+	 *  write is a second request, since the first went out anonymous; its rows are already shown. */
+	function commit() {
+		const q = uncommitted;
+		if (!q || q !== latest) return;
+		uncommitted = '';
+		noteSearch(q);
+		api.searchAll(q, true).catch(() => {});
+	}
+
+	// Enter in the titlebar field. Its form moves the URL itself; this only notes what was sent, or,
+	// when the query on screen is already that one (no navigation follows), commits it here.
+	$effect(() => {
+		if (!spotifyMode.on) return;
+		const onSubmit = (e: SubmitEvent) => {
+			const form = e.target;
+			if (!(form instanceof HTMLFormElement) || form.id !== 'sp-search-form') return;
+			const q = form.querySelector('input')?.value.trim() ?? '';
+			if (q && q === latest) commit();
+			else submitted = q;
+		};
+		document.addEventListener('submit', onSubmit);
+		return () => document.removeEventListener('submit', onSubmit);
+	});
+
+	/** A click or Enter anywhere in the results is using them, which commits the query. */
+	function commitOnUse(node: HTMLElement) {
+		const onKey = (e: KeyboardEvent) => e.key === 'Enter' && commit();
+		node.addEventListener('click', commit, true);
+		node.addEventListener('keydown', onKey, true);
+		return () => {
+			node.removeEventListener('click', commit, true);
+			node.removeEventListener('keydown', onKey, true);
+		};
 	}
 
 	function searchFor(q: string) {
@@ -147,9 +198,10 @@
 	}
 
 	// Emptying the field by hand is the same as the X (#647): back to the browse page, not the old
-	// results under an empty box.
+	// results under an empty box. Not in Spotify mode: the field is the titlebar's, and an empty
+	// query arrives as a URL, which afterNavigate already clears for.
 	$effect(() => {
-		if (query || !(res || searching || error)) return;
+		if (spotifyMode.on || query || !(res || searching || error)) return;
 		untrack(() => {
 			clearSearch();
 			goto('/search', { keepFocus: true });
@@ -174,9 +226,14 @@
 
 	// The URL owns submitted searches, so Back/Forward restore each query and category.
 	// A fresh sidebar visit still opens the last search; Back to an empty search stays empty.
+	// In Spotify mode the URL is all there is: no q is the browse page, as the empty titlebar
+	// field says, and a q that lands while that field has focus is still being typed (unrecorded)
+	// unless Enter sent it.
 	afterNavigate(({ type }) => {
 		const q = page.url.searchParams.get('q') ?? '';
-		if (!q && type !== 'popstate' && lastQuery) {
+		const sent = submitted;
+		submitted = null;
+		if (!q && type !== 'popstate' && lastQuery && !spotifyMode.on) {
 			const params = new URLSearchParams({ q: lastQuery });
 			if (lastCat !== 'all') params.set('cat', lastCat);
 			goto(`/search?${params}`, { replaceState: true, keepFocus: true });
@@ -189,8 +246,12 @@
 		const c = page.url.searchParams.get('cat');
 		setCat(CATS.includes(c as Cat) ? c as Cat : 'all');
 		if (latest !== q) {
+			const typing =
+				spotifyMode.on &&
+				q !== sent &&
+				!!document.getElementById('sp-search-form')?.contains(document.activeElement);
 			query = q;
-			runSearch();
+			runSearch(!typing);
 		}
 	});
 
@@ -311,8 +372,11 @@
 	// --- Results ----------------------------------------------------------------------------------
 	const songRows = $derived(songs.length ? songs : (res?.songs ?? []).map(asSong));
 	const top = $derived(res?.top[0]);
-	// On "All", Songs shares the row with the top result, and five rows is about its height.
-	const songList = $derived(cat === 'songs' ? songRows : songRows.slice(0, 5));
+	// On "All", Songs shares the row with the top result, and five rows is about its height
+	// (Spotify's card is shorter, and it pairs four).
+	const songList = $derived(
+		cat === 'songs' ? songRows : songRows.slice(0, spotifyMode.on ? 4 : 5)
+	);
 	const videoList = $derived(cat === 'videos' ? videos : videos.slice(0, 4));
 	const selection = trackSelection(
 		() => songList,
@@ -352,6 +416,67 @@
 				: 'bg-foreground/5 text-foreground/75 hover:bg-foreground/10 hover:text-foreground'
 		}`;
 
+	// --- Spotify mode ------------------------------------------------------------------------------
+	const spChip = (active: boolean) =>
+		`h-8 shrink-0 cursor-pointer rounded-full px-3 text-sm transition-colors ${
+			active ? 'bg-white text-black' : 'bg-white/7 text-white hover:bg-white/10'
+		}`;
+	const KIND = $derived<Record<BrowseItem['kind'], string>>({
+		song: t('common.song_singular'),
+		album: t('common.album_singular'),
+		artist: t('common.artist_singular'),
+		playlist: t('common.playlist_singular')
+	});
+	// Spotify's cards say "Artist" under an artist, where YouTube's line is a subscriber count.
+	const cardSub = (i: BrowseItem) => (i.kind === 'artist' ? KIND.artist : undefined);
+	// The video shelf is cards, which take browse items; these play as songs, as the rows did.
+	const videoItems = $derived(
+		videos.map(
+			(v): BrowseItem => ({
+				kind: 'song',
+				id: v.video_id,
+				title: v.title,
+				subtitle: v.artists,
+				thumbnail: v.thumbnail,
+				duration: v.duration,
+				albumId: v.album_id,
+				artistRuns: v.artist_runs,
+				explicit: v.explicit,
+				isUpload: v.is_upload
+			})
+		)
+	);
+
+	// The top result card: the kind in its pill, so the line beside it drops YouTube's own
+	// leading "Album •" (in whatever language) rather than say it twice.
+	const topSub = $derived.by(() => {
+		if (!top) return '';
+		const parts = (top.subtitle ?? '').split(' • ').filter(Boolean);
+		if (parts[0]?.toLowerCase() === KIND[top.kind].toLowerCase()) parts.shift();
+		return parts.join(' • ');
+	});
+	const topActive = $derived(
+		!!top &&
+			(top.kind === 'song'
+				? playback.now?.videoId === top.id
+				: playback.queue.sourceId === top.id && !!playback.queue.items[playback.queue.currentIndex])
+	);
+	const topPlaying = $derived(topActive && !playback.paused);
+	let topBusy = $state(false);
+	let topFailed = $state('');
+	async function playTop() {
+		if (!top || topBusy) return;
+		if (topActive) return api.togglePause();
+		// An artist has nothing to fetch and play in order; its radio is what "play" means (TopResult).
+		if (top.kind === 'artist') return startRadio('artist', top.id, top.title);
+		topBusy = true;
+		try {
+			await playItem(top);
+		} finally {
+			topBusy = false;
+		}
+	}
+
 	// The field sits on the header's wash until it pins to the top, and only then needs a
 	// background of its own (home's chip bar does the same).
 	let stuck = $state(false);
@@ -365,11 +490,12 @@
 	}
 </script>
 
-{#snippet rows(list: SongItem[], sel: TrackSelection)}
+{#snippet rows(list: SongItem[], sel: TrackSelection, indexed = false)}
 	<TrackSelectionBar selection={sel} />
 	{#each list as song, i (JSON.stringify([song.video_id, i]))}
 		<TrackRow
 			{song}
+			index={indexed ? i : undefined}
 			selection={sel}
 			selectionKey={sel.visibleKeys[i]}
 			showPlayCount
@@ -382,13 +508,13 @@
 	{/each}
 {/snippet}
 
-{#snippet cover(params: string)}
+{#snippet cover(params: string, cls = 'mood-art')}
 	{@const url = art[params]}
 	{#if url}
 		<!-- 200 for 1x and 400 for 2x, the two sizes MediaCard verified against the CDN. A cover that
 		     still fails is dropped for this visit, leaving the frame's tint. -->
 		<img
-			class="mood-art"
+			class={cls}
 			src={thumb(url, 200)}
 			srcset="{thumb(url, 200)} 1x, {thumb(url, 400)} 2x"
 			alt=""
@@ -400,6 +526,306 @@
 	{/if}
 {/snippet}
 
+{#snippet spHeading(title: string, onMore?: () => void)}
+	<div class="flex items-end justify-between gap-4">
+		<h2 class="truncate text-2xl font-bold text-white">
+			{#if onMore}
+				<button class="cursor-pointer hover:underline" onclick={onMore}>{title}</button>
+			{:else}
+				{title}
+			{/if}
+		</h2>
+		{#if onMore}
+			<button
+				class="shrink-0 cursor-pointer pb-1 text-sm font-bold text-[#b3b3b3] hover:underline"
+				onclick={onMore}
+			>
+				{t('spotify.show_all')}
+			</button>
+		{/if}
+	</div>
+{/snippet}
+
+{#snippet spCardSkeletons(n: number)}
+	{#each Array(n) as _, i (i)}
+		<div class="flex flex-col gap-2 p-3">
+			<div class="aspect-square rounded-md bg-white/7"></div>
+			<div class="h-4 w-3/4 rounded bg-white/7"></div>
+			<div class="h-3.5 w-1/2 rounded bg-white/7"></div>
+		</div>
+	{/each}
+{/snippet}
+
+{#if spotifyMode.on}
+	<!-- Spotify's search page. The field is the titlebar's; this is the browse grid under an empty
+	     one, and the results, with their filter chips pinned to the top of the panel. -->
+	<div class="@container pb-8" bind:this={root}>
+		{#if res || searching}
+			<div class="sticky top-0 z-20 flex items-center gap-2 bg-background px-6 py-3">
+				<div class="rail flex min-w-0 flex-1 gap-2 overflow-x-auto" role="group" aria-label={t('search.filters')}>
+					{#each CATS as c (c)}
+						{#if c !== 'videos' || videos.length}
+							<button class={spChip(cat === c)} aria-pressed={cat === c} onclick={() => pickCat(c)}>
+								{LABEL[c]}
+							</button>
+						{/if}
+					{/each}
+				</div>
+				{#if cat === 'songs'}
+					<TrackSelectButton {selection} />
+				{:else if cat === 'videos'}
+					<TrackSelectButton selection={videoSelection} />
+				{/if}
+			</div>
+		{/if}
+
+		<div class="px-6 {res || searching ? 'pt-3' : 'pt-6'}" {@attach commitOnUse}>
+			{#if error}
+				<ErrorState message={error} onRetry={() => runSearch(uncommitted !== query)} />
+			{:else if searching}
+				<div class="flex flex-col gap-6" aria-hidden="true">
+					<div class="grid gap-6 @3xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+						<div class="flex flex-col gap-2">
+							<div class="h-8 w-36 rounded bg-white/7"></div>
+							<div class="h-56 rounded-lg bg-white/7"></div>
+						</div>
+						<div class="flex flex-col gap-2">
+							<div class="h-8 w-24 rounded bg-white/7"></div>
+							{#each Array(4) as _, i (i)}
+								<div class="flex h-14 items-center gap-3 px-2">
+									<div class="size-10 shrink-0 rounded bg-white/7"></div>
+									<div class="flex flex-1 flex-col gap-1.5">
+										<div class="h-4 w-2/5 rounded bg-white/7"></div>
+										<div class="h-3.5 w-1/4 rounded bg-white/7"></div>
+									</div>
+								</div>
+							{/each}
+						</div>
+					</div>
+					<div class="flex flex-col gap-2">
+						<div class="h-8 w-32 rounded bg-white/7"></div>
+						<div class="-mx-3 grid grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))] grid-rows-[auto] auto-rows-[0] overflow-hidden">
+							{@render spCardSkeletons(8)}
+						</div>
+					</div>
+				</div>
+			{:else if res && nothing}
+				<div class="flex flex-col items-center gap-3 py-16 text-center">
+					<p class="text-2xl font-bold text-white">{t('common.no_results', { query: searched })}</p>
+					<p class="text-base text-[#b3b3b3]">{t('spotify.search.no_results_hint')}</p>
+				</div>
+			{:else if res && cat === 'all'}
+				<div class="content-in flex flex-col gap-6">
+					{#if top || songList.length}
+						<div
+							class="grid gap-6 {top && songList.length
+								? '@3xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]'
+								: ''}"
+						>
+							{#if top}
+								<section class="flex min-w-0 flex-col gap-2">
+									{@render spHeading(t('common.top_result'))}
+									<!-- The card, as Spotify's: art, the title at display size, the kind in a
+									     pill, and a green play button that comes up on hover. -->
+									<div class="group relative flex-1" data-ctx>
+										<div
+											role="button"
+											tabindex="0"
+											class="flex h-full cursor-pointer flex-col gap-5 rounded-lg bg-[#181818] p-5 transition-colors duration-300 hover:bg-[#282828]"
+											onclick={() => openItem(top)}
+											onkeydown={(e) => {
+												if (e.target !== e.currentTarget) return;
+												if (e.key === 'Enter' || e.key === ' ') {
+													e.preventDefault();
+													openItem(top);
+												}
+											}}
+											title={top.title}
+										>
+											<div
+												class="flex size-[92px] shrink-0 items-center justify-center overflow-hidden bg-[#282828] shadow-[0_8px_24px_rgb(0_0_0/0.5)] {top.kind ===
+												'artist'
+													? 'rounded-full'
+													: 'rounded'}"
+											>
+												{#if top.thumbnail && topFailed !== top.thumbnail}
+													<img
+														src={thumb(top.thumbnail, 200)}
+														alt=""
+														class="h-full w-full object-cover"
+														draggable="false"
+														onerror={() => (topFailed = top.thumbnail ?? '')}
+													/>
+												{:else}
+													<LogoMark class="size-1/2 text-white/20" />
+												{/if}
+											</div>
+											<div class="min-w-0 pr-16">
+												<p class="line-clamp-2 text-[2rem] font-bold leading-tight tracking-[-0.02em] text-white">
+													{top.title}
+												</p>
+												<div class="mt-2 flex min-w-0 items-center gap-2 text-sm text-[#b3b3b3]">
+													<span class="shrink-0 rounded-full bg-[#121212] px-3 py-1 font-bold text-white">
+														{KIND[top.kind]}
+													</span>
+													{#if top.explicit}<ExplicitIcon class="h-3.5 w-3.5 shrink-0" />{/if}
+													{#if topSub}<span class="truncate">{topSub}</span>{/if}
+												</div>
+											</div>
+										</div>
+										<SpPlayButton
+											size="md"
+											playing={topPlaying}
+											busy={topBusy}
+											label={topPlaying ? t('player.pause') : t('a11y.play_item', { title: top.title })}
+											onclick={playTop}
+											class="absolute bottom-5 right-5 shadow-[0_8px_8px_rgb(0_0_0/0.3)] transition-[opacity,translate,transform] duration-300 {topActive ||
+											topBusy
+												? 'translate-y-0 shown'
+												: 'translate-y-2 opacity-0 group-hover:translate-y-0 group-hover:shown focus-visible:translate-y-0 focus-visible:shown'}"
+										/>
+									</div>
+								</section>
+							{/if}
+							{#if songList.length}
+								<section class="flex min-w-0 flex-col gap-2">
+									{@render spHeading(t('common.songs'), () => pickCat('songs'))}
+									<div>{@render rows(songList, selection)}</div>
+								</section>
+							{/if}
+						</div>
+					{/if}
+					{#if res.artists.length}
+						<SpShelf
+							title={t('common.artists')}
+							items={res.artists}
+							subtitle={cardSub}
+							onMore={() => pickCat('artists')}
+						/>
+					{/if}
+					{#if res.albums.length}
+						<SpShelf title={t('common.albums')} items={res.albums} onMore={() => pickCat('albums')} />
+					{/if}
+					{#if res.playlists.length}
+						<SpShelf
+							title={t('common.playlists')}
+							items={res.playlists}
+							onMore={() => pickCat('playlists')}
+						/>
+					{/if}
+					{#if videoItems.length}
+						<SpShelf title={t('common.videos')} items={videoItems} onMore={() => pickCat('videos')} />
+					{/if}
+				</div>
+			{:else if res && cat === 'songs'}
+				<div class="content-in">{@render rows(songList, selection, true)}</div>
+			{:else if res && cat === 'videos'}
+				<div class="content-in">{@render rows(videoList, videoSelection, true)}</div>
+			{:else if res}
+				{#if cardsLoading}
+					<div class="-mx-3 grid grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))]" aria-hidden="true">
+						{@render spCardSkeletons(12)}
+					</div>
+				{:else if cardsError}
+					<ErrorState message={cardsError} onRetry={() => loadCards(searched, cat as CardCat)} />
+				{:else if cards.length}
+					<div class="content-in -mx-3 grid grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))]">
+						{#each cards as item (item.id + item.title)}
+							<SpCard {item} subtitle={cardSub(item)} />
+						{/each}
+					</div>
+				{:else}
+					<p class="text-sm text-[#b3b3b3]">{t('common.nothing_found')}</p>
+				{/if}
+			{:else}
+				<div class="content-in flex flex-col gap-8">
+					{#if personal.searches.length}
+						<section class="flex flex-col gap-2">
+							<div class="flex items-end justify-between gap-4">
+								<h2 class="truncate text-2xl font-bold text-white">{t('search.recent')}</h2>
+								<button
+									class="shrink-0 cursor-pointer pb-1 text-sm font-bold text-[#b3b3b3] hover:underline"
+									onclick={clearSearches}
+								>
+									{t('search.clear_recent')}
+								</button>
+							</div>
+							<!-- Your Library's rows: a 48px tile (a search mark, as a query has no art),
+							     the query, and its remove button on hover. -->
+							<div class="-mx-2 grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-x-2">
+								{#each personal.searches as { q } (q)}
+									<div class="group flex h-16 items-center gap-1 rounded-md p-2 hover:bg-white/7">
+										<button
+											class="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+											onclick={() => searchFor(q)}
+										>
+											<span
+												class="flex size-12 shrink-0 items-center justify-center rounded bg-[#282828] text-[#b3b3b3]"
+											>
+												<HugeiconsIcon icon={Search01Icon} class="h-5 w-5" />
+											</span>
+											<span class="truncate text-base text-white">{q}</span>
+										</button>
+										<button
+											class="invisible flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#b3b3b3] hover:text-white group-hover:visible group-focus-within:visible"
+											aria-label={t('search.forget', { query: q })}
+											title={t('search.forget', { query: q })}
+											onclick={() => forgetSearch(q)}
+										>
+											<HugeiconsIcon icon={Cancel01Icon} class="h-4 w-4" />
+										</button>
+									</div>
+								{/each}
+							</div>
+						</section>
+					{/if}
+					{#if moods === null}
+						<section class="flex flex-col gap-4" aria-hidden="true">
+							<div class="h-8 w-36 rounded bg-white/7"></div>
+							<div class="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-4 @3xl:gap-6">
+								{#each Array(12) as _, i (i)}
+									<div class="aspect-[251/141] rounded-lg bg-white/7"></div>
+								{/each}
+							</div>
+						</section>
+					{:else}
+						<!-- Spotify's "Browse all" tiles. With YouTube's several sections (For you, Moods &
+						     moments, Genres) each keeps its own title instead. -->
+						{#each moods as sec (sec.title)}
+							<section class="flex flex-col gap-4">
+								<h2 class="truncate text-2xl font-bold text-white">
+									{moods.length > 1 ? sec.title : t('spotify.search.browse_all')}
+								</h2>
+								<div class="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-4 @3xl:gap-6">
+									{#each sec.items as m (m.params)}
+										<button
+											class="relative aspect-[251/141] cursor-pointer overflow-hidden rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+											style="background-color: {m.color}"
+											onclick={() => openMood(m)}
+										>
+											<span class="absolute inset-x-0 top-0 z-10 p-4">
+												<span class="line-clamp-2 text-2xl font-bold leading-tight break-words text-white">
+													{m.title}
+												</span>
+											</span>
+											{@render cover(
+												m.params,
+												'absolute bottom-0 right-0 size-[100px] rounded object-cover opacity-0 shadow-[0_2px_4px_rgb(0_0_0/0.2)] transition-opacity duration-300 [transform:rotate(25deg)_translate(18%,-2%)] [&.ready]:opacity-100'
+											)}
+										</button>
+									{/each}
+								</div>
+							</section>
+						{/each}
+						{#if !moods.length && !personal.searches.length}
+							<p class="text-sm text-[#b3b3b3]">{t('common.search_prompt')}</p>
+						{/if}
+					{/if}
+				</div>
+			{/if}
+		</div>
+	</div>
+{:else}
 <!-- Scrolls <main> like every other page, so the layout's scroll snapshot brings you back to where
      you were when you return from a result. isolate: the wash below sits at -z-10 inside it. -->
 <div class="relative isolate" bind:this={root}>
@@ -665,3 +1091,4 @@
 		{/if}
 	</div>
 </div>
+{/if}

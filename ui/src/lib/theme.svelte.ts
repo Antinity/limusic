@@ -36,13 +36,17 @@ export type ThemeId =
 	| 'neon'
 	| 'breeze'
 	| 'amoled'
-	| 'material';
+	| 'material'
+	| 'spotify';
 
 // `color` is just the picker swatch.
 type Theme = { id: ThemeId; label: string; color: string };
 
+// Spotify first: this edition opens in Spotify mode (spotify.svelte.ts) unless another is picked.
+// 'default' is Limusic's own palette, named for what it is now that it isn't the default.
 export const THEMES: Theme[] = [
-	{ id: 'default', label: 'Default', color: 'oklch(0.514 0.222 16.935)' },
+	{ id: 'spotify', label: 'Spotify', color: '#1ed760' },
+	{ id: 'default', label: 'Limusic', color: 'oklch(0.514 0.222 16.935)' },
 	{ id: 'catppuccin', label: 'Catppuccin', color: 'oklch(0.5547 0.2503 297.0156)' },
 	{ id: 'tokyonight', label: 'Tokyo Night', color: 'oklch(0.3593 0.0513 273.1802)' },
 	{ id: 'caffeine', label: 'Caffeine', color: 'oklch(0.4341 0.0392 41.9938)' },
@@ -71,6 +75,7 @@ export const FONTS: { label: string; value: string }[] = [
 	{ label: 'Outfit', value: "'Outfit Variable', sans-serif" },
 	{ label: 'DM Sans', value: "'DM Sans Variable', sans-serif" },
 	{ label: 'Google Sans', value: "'Google Sans Variable', sans-serif" },
+	{ label: 'Figtree', value: "'Figtree Variable', sans-serif" },
 	{ label: 'System', value: 'ui-sans-serif, system-ui, sans-serif' }
 ];
 
@@ -101,7 +106,7 @@ const ON_DARK = 'oklch(0.985 0 0)';
 const ON_LIGHT = 'oklch(0.205 0 0)';
 
 /** Reactive current selection, so the picker reflects it. */
-export const theme = $state<{ id: ThemeId }>({ id: 'default' });
+export const theme = $state<{ id: ThemeId }>({ id: 'spotify' });
 export const custom = $state<Custom>({
 	accent: null,
 	hue: null,
@@ -542,8 +547,9 @@ function setArtVars(c: { h: number; hex: string }): void {
 		}
 		return;
 	}
-	// AMOLED stays black in light mode (layout.css), so the tint and the accent band stay dark too.
-	setAccentVars(toAccent(c.hex, darkMode || theme.id === 'amoled'));
+	// AMOLED and Spotify stay dark in light mode (layout.css), so the tint and the accent band stay
+	// dark too.
+	setAccentVars(toAccent(c.hex, darkMode || theme.id === 'amoled' || theme.id === 'spotify'));
 	document.documentElement.style.setProperty('--art-h', c.h.toFixed(1));
 	document.documentElement.classList.add(TINT_CLASS);
 }
@@ -623,10 +629,10 @@ export function syncMatugen(): Promise<void> {
 	return matugenQueue;
 }
 
-/** Apply the stored theme + customization on startup (defaults to the default palette, no overrides). */
+/** Apply the stored theme + customization on startup (Spotify when none is stored, no overrides). */
 export function initTheme(): void {
 	const stored = localStorage.getItem(KEY);
-	theme.id = THEMES.some((t) => t.id === stored) ? (stored as ThemeId) : 'default';
+	theme.id = THEMES.some((t) => t.id === stored) ? (stored as ThemeId) : 'spotify';
 	try {
 		const saved = JSON.parse(localStorage.getItem(CUSTOM_KEY) ?? '{}');
 		// Only keys we know about, only the shape we expect: a hand-edited or older localStorage

@@ -7,7 +7,8 @@
 	// close — per the design, the scrobbler lives with the window controls but visually apart.
 	// Account (sign in/out) sits first in that cluster, in its own component.
 	import { onMount } from 'svelte';
-	import { afterNavigate } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { HugeiconsIcon } from '@hugeicons/svelte';
 	import {
@@ -24,7 +25,9 @@
 		HotspotOfflineIcon,
 		UserGroup02Icon,
 		Link04Icon,
-		Settings02Icon
+		Settings02Icon,
+		Home01Icon,
+		Search01Icon
 	} from '@hugeicons/core-free-icons';
 	import LimusicLoader from './LimusicLoader.svelte';
 	import LastFmIcon from './LastFmIcon.svelte';
@@ -38,8 +41,37 @@
 	import { lt } from '$lib/lt.svelte';
 	import { anchorMenu, fitMenu, NO_ANCHOR } from '$lib/menu';
 	import { t } from '$lib/i18n.svelte';
+	import { theme } from '$lib/theme.svelte';
+	import SearchSuggest from './SearchSuggest.svelte';
 	import { connectLastfm, disconnectLastfm, lastfm, watchLastfm } from '$lib/lastfm.svelte';
 	import { watchListenBrainz } from '$lib/listenbrainz.svelte';
+
+	// Spotify mode's search box. The URL is what the search page searches (`/search?q=`), so this
+	// only ever moves the URL: as you type, after a pause, like Spotify; at once on Enter. It reads
+	// the query back from the URL (Back, a chip, a "See all"), but not while you are typing in it,
+	// or a slow navigation would put back the characters you typed since.
+	let topQuery = $state('');
+	let topForm = $state<HTMLFormElement | null>(null);
+	let typing: ReturnType<typeof setTimeout> | undefined;
+	$effect(() => {
+		const q = page.url.pathname === '/search' ? (page.url.searchParams.get('q') ?? '') : '';
+		if (!topForm?.contains(document.activeElement)) topQuery = q;
+	});
+	function runTopSearch(replace: boolean) {
+		clearTimeout(typing);
+		const q = topQuery.trim();
+		const onSearch = page.url.pathname === '/search';
+		if (!q && !onSearch) return;
+		if (onSearch && q === (page.url.searchParams.get('q') ?? '')) return;
+		// A refined query keeps the category chip it was typed under, as Spotify's does.
+		const params = new URLSearchParams({ q });
+		const cat = onSearch ? page.url.searchParams.get('cat') : null;
+		if (cat) params.set('cat', cat);
+		goto(q ? `/search?${params}` : '/search', {
+			keepFocus: true,
+			replaceState: replace && onSearch
+		});
+	}
 
 	// `w` is this window; `win` (imported) is the shared frame state.
 	const w = getCurrentWindow();
@@ -141,12 +173,56 @@
 	data-tauri-drag-region
 	class="pointer-events-auto relative {ui.theaterOpen ? 'z-0' : 'z-50'} flex h-9 shrink-0 select-none items-center justify-between border-b border-border/60 bg-background"
 >
-	<!-- Centred on the window, so below about 800px the icons on the right run into it (#688). -->
-	<span
-		class="pointer-events-none absolute inset-x-0 hidden text-center text-xs font-medium tracking-wide text-muted-foreground min-[50rem]:block"
-	>
-		Limusic
-	</span>
+	<!-- Centred on the window, so below about 800px the icons on the right run into it (#688). The
+	     Spotify theme puts its home button and search pill there instead of the name. The row itself
+	     lets clicks through to the drag region; only the two buttons take them. -->
+	{#if theme.id === 'spotify'}
+		<div
+			class="pointer-events-none absolute inset-x-0 hidden items-center justify-center gap-2 min-[50rem]:flex"
+		>
+			<button
+				class="pointer-events-auto flex size-10 cursor-pointer items-center justify-center rounded-full bg-secondary text-muted-foreground transition hover:text-foreground aria-[current=page]:text-foreground"
+				onclick={() => goto('/')}
+				aria-current={page.url.pathname === '/' ? 'page' : undefined}
+				title={t('nav.home')}
+				aria-label={t('nav.home')}
+			>
+				<HugeiconsIcon icon={Home01Icon} strokeWidth={2} class="h-5 w-5" />
+			</button>
+			<form
+				bind:this={topForm}
+				id="sp-search-form"
+				role="search"
+				class="pointer-events-auto relative w-[min(29.5rem,36vw)]"
+				oninput={() => {
+					clearTimeout(typing);
+					typing = setTimeout(() => runTopSearch(true), 350);
+				}}
+				onsubmit={(e) => {
+					e.preventDefault();
+					runTopSearch(false);
+				}}
+			>
+				<HugeiconsIcon
+					icon={Search01Icon}
+					strokeWidth={2}
+					class="pointer-events-none absolute left-3 top-1/2 z-10 h-5 w-5 -translate-y-1/2 text-[#b3b3b3]"
+				/>
+				<SearchSuggest
+					bind:value={topQuery}
+					placeholder={t('spotify.search_placeholder')}
+					inputClass="h-10 rounded-full border-transparent bg-[#1f1f1f] pl-11 pr-4 text-sm text-white shadow-none placeholder:text-[#b3b3b3] hover:border-white/10 hover:bg-[#2a2a2a] focus-visible:border-white focus-visible:ring-0 md:text-sm"
+					panelClass="left-0 right-0"
+				/>
+			</form>
+		</div>
+	{:else}
+		<span
+			class="pointer-events-none absolute inset-x-0 hidden text-center text-xs font-medium tracking-wide text-muted-foreground min-[50rem]:block"
+		>
+			Limusic
+		</span>
+	{/if}
 
 	<!-- macOS overlay style floats the traffic lights over the top-left of the webview, so the row
 	     starts clear of them. `trafficLightPosition` in tauri.macos.conf.json centres them in this
@@ -211,6 +287,10 @@
 		</button>
 
 		<!-- Opens the same modal as the home hero's button (one dialog, mounted in +layout). -->
+		<!-- Spotify mode moves these out of the titlebar: Listen Together to the player bar's Connect
+		     menu, Discord and scrobbling to the account menu's Integrations, theater and the mini
+		     player to the player bar. -->
+		{#if theme.id !== 'spotify'}
 		<button
 			class="flex h-full w-8 items-center justify-center text-muted-foreground transition-colors hover:bg-accent/10 hover:text-foreground {lt.role !==
 			'none'
@@ -301,6 +381,19 @@
 		>
 			<HugeiconsIcon icon={MinimizeScreenIcon} class="h-4 w-4" />
 		</button>
+		{/if}
+		<!-- Spotify mode has no sidebar entry for settings: the gear closes the icon group, at its
+		     edge. Settings itself stays Limusic's own. -->
+		{#if theme.id === 'spotify'}
+			<button
+				class="flex h-full w-8 items-center justify-center text-muted-foreground transition-colors hover:bg-accent/10 hover:text-foreground"
+				onclick={() => (ui.settingsOpen = true)}
+				title={t('nav.settings')}
+				aria-label={t('nav.settings')}
+			>
+				<HugeiconsIcon icon={Settings02Icon} class="h-4 w-4" />
+			</button>
+		{/if}
 
 		{#if win.chrome === 'off'}
 			<div class="mx-1.5 h-4 w-px bg-border"></div>

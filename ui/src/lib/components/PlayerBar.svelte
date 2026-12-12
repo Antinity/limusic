@@ -19,8 +19,13 @@
 		ArrowDown01Icon,
 		PreferenceVerticalIcon,
 		GoBackward15SecIcon,
-		GoForward15SecIcon
+		GoForward15SecIcon,
+		PlayListIcon,
+		FullScreenIcon,
+		PictureInPictureOnIcon
 	} from '@hugeicons/core-free-icons';
+	import { sp, spotifyMode, togglePanel } from '$lib/spotify.svelte';
+	import SpLikeButton from './spotify/SpLikeButton.svelte';
 	import LogoMark from './LogoMark.svelte';
 	import { fade } from 'svelte/transition';
 	import { goto } from '$app/navigation';
@@ -38,7 +43,8 @@
 		toggleMute,
 		toggleNowPlayingRating,
 		ui,
-		wheelVolume
+		wheelVolume,
+		openMiniPlayer
 	} from '$lib/player.svelte';
 	import { thumb } from '$lib/thumb';
 	import { appearance } from '$lib/theme.svelte';
@@ -167,7 +173,9 @@
 	// cursor, because this is the whole bar, not a button, and every real button keeps its own click.
 	// Settings can switch it off for whoever keeps tripping it on a missed control.
 	function onBarClick(e: MouseEvent) {
-		if (!appearance.emptyClickTogglesPlayer || pressedControl || isControl(e.target)) return;
+		// Not in Spotify mode, whose bar does nothing on an empty click.
+		if (spotifyMode.on || !appearance.emptyClickTogglesPlayer || pressedControl || isControl(e.target))
+			return;
 		np.open = !np.open;
 	}
 </script>
@@ -252,7 +260,25 @@
 				class="block max-w-full text-xs text-muted-foreground"
 			/>
 		</div>
-		{#if playback.now}
+		{#if playback.now && spotifyMode.on}
+			<!-- Spotify's one save button beside the title. The track's menu is still a right-click
+			     away (the block is a [data-ctx] host); its ⋮ is only there for the keyboard. -->
+			<div class="flex items-center">
+				{#if !api.isLocalId(playback.now.videoId)}
+					<SpLikeButton liked={playback.rating === 'like'} onclick={toggleLike} class="ml-1" />
+				{/if}
+				{#if currentSong}
+					<TrackMenu
+						song={currentSong}
+						linksOnly
+						playlistId={playback.queue.sourceId}
+						queueIndex={playback.queue.currentIndex}
+						onAdd={() => openAddToPlaylist(currentSong!)}
+						triggerClass="sr-only"
+					/>
+				{/if}
+			</div>
+		{:else if playback.now}
 			<div class="flex items-center">
 				<!-- A local file has no YouTube identity (see api.isLocalId): nothing to like. It can
 				     still go in a playlist on this machine, so + stays. Below lg both drop and the ⋮
@@ -441,7 +467,7 @@
 	<div class="flex flex-1 items-center justify-end gap-2">
 		<!-- Volume is the first control to drop on a narrow window (OS volume still works). It is
 		     this desktop's, so it goes while the bar controls a linked device. -->
-		<div class="group/vol relative hidden items-center gap-1 {link.remote ? '' : 'md:flex'}">
+		<div data-pb-volume class="group/vol relative hidden items-center gap-1 {link.remote ? '' : 'md:flex'}">
 			<Button
 				variant="ghost"
 				size="icon-sm"
@@ -480,8 +506,9 @@
 			>
 		</div>
 		<!-- One cluster, so they sit tighter to each other than to the volume slider. -->
-		<div class="flex items-center gap-0.5">
-			{#if link.status !== 'off'}<DevicePicker />{/if}
+		<div data-pb-cluster class="flex items-center gap-0.5">
+			<!-- Spotify mode always has its Connect button: Listen Together lives in it too. -->
+			{#if link.status !== 'off' || spotifyMode.on}<DevicePicker />{/if}
 			<!-- Speed, pitch and reverb are this desktop's player's; hidden while it controls a linked device. -->
 			{#if !link.remote}
 			<Button
@@ -496,6 +523,19 @@
 					class="h-5 w-5 {effectsOn ? 'text-primary' : ''}"
 				/>
 			</Button>
+			{/if}
+			<!-- Spotify mode: the right panel's Now playing view, Spotify's first button here. -->
+			{#if spotifyMode.on}
+				<Button
+					variant={sp.panel === 'np' ? 'secondary' : 'ghost'}
+					size="icon-sm"
+					onclick={() => togglePanel('np')}
+					aria-label={t('spotify.now_playing_view')}
+					title={t('spotify.now_playing_view')}
+					aria-pressed={sp.panel === 'np'}
+				>
+					<HugeiconsIcon icon={PlayListIcon} class="h-5 w-5" />
+				</Button>
 			{/if}
 			<Button
 				variant={lyricsOpen ? 'secondary' : 'ghost'}
@@ -531,7 +571,9 @@
 				<HugeiconsIcon icon={Queue01Icon} class="h-5 w-5" />
 			</Button>
 			<!-- The keyboard (and discoverable) way in and out of the now-playing view; clicking the
-			     bar's empty space does the same thing. -->
+			     bar's empty space does the same thing. Spotify mode has its now-playing view in the
+			     right panel, so this end of the bar is Spotify's full-screen button: theater mode. -->
+			{#if !spotifyMode.on}
 			<Button
 				variant="ghost"
 				size="icon-sm"
@@ -547,6 +589,31 @@
 					class="h-5 w-5"
 				/>
 			</Button>
+			{/if}
 		</div>
+		<!-- Spotify mode's mini player and full-screen (theater mode) buttons, last on the bar as in
+		     Spotify. -->
+		{#if spotifyMode.on}
+			<Button
+				data-pb-mini
+				variant="ghost"
+				size="icon-sm"
+				onclick={openMiniPlayer}
+				aria-label={t('a11y.toggle_mini')}
+				title={t('a11y.toggle_mini')}
+			>
+				<HugeiconsIcon icon={PictureInPictureOnIcon} class="h-5 w-5" />
+			</Button>
+			<Button
+				data-pb-full
+				variant="ghost"
+				size="icon-sm"
+				onclick={() => (ui.theaterOpen = true)}
+				aria-label={t('spotify.fullscreen')}
+				title={t('spotify.fullscreen')}
+			>
+				<HugeiconsIcon icon={FullScreenIcon} class="h-5 w-5" />
+			</Button>
+		{/if}
 	</div>
 </footer>

@@ -16,7 +16,11 @@
 	import { Button } from '$lib/components/ui/button';
 	import * as AlertDialog from '$lib/components/ui/alert-dialog';
 	import * as api from '$lib/api';
-	import { auth, openChannelPicker, toast } from '$lib/player.svelte';
+	import { goto } from '$app/navigation';
+	import { auth, openChannelPicker, prefs, toast, ui } from '$lib/player.svelte';
+	import { lastfm } from '$lib/lastfm.svelte';
+	import { listenbrainz } from '$lib/listenbrainz.svelte';
+	import { spotifyMode } from '$lib/spotify.svelte';
 	import { thumb } from '$lib/thumb';
 	import { anchorMenu, fitMenu, NO_ANCHOR } from '$lib/menu';
 	import { t } from '$lib/i18n.svelte';
@@ -159,6 +163,42 @@
 		style={anchor.style}
 		{@attach fitMenu(anchor)}
 	>
+		<!-- Spotify mode has no sidebar nav: the pages it held live here, as Spotify's profile menu
+		     holds its own. -->
+		{#if spotifyMode.on}
+			<div class="-mx-2 -mt-2 mb-3 flex flex-col border-b border-white/10 pb-2">
+				{#each [{ label: t('nav.stats'), run: () => goto('/stats') }, { label: t('nav.history'), run: () => goto('/history') }, { label: t('spotify.lyrics_editor'), run: () => goto('/lyrics-editor') }, { label: t('nav.settings'), run: () => (ui.settingsOpen = true) }] as entry (entry.label)}
+					<button
+						class="flex h-10 cursor-pointer items-center rounded-[2px] px-3 text-left text-sm text-white/90 hover:bg-white/10"
+						onclick={() => {
+							menuOpen = false;
+							entry.run();
+						}}
+					>
+						{entry.label}
+					</button>
+				{/each}
+			</div>
+			<!-- What used to sit in the titlebar as icons: each one's state at a glance, its settings
+			     tab a click away. -->
+			<p class="px-1 pb-1 text-[11px] font-bold uppercase tracking-wide text-[#b3b3b3]">{t('spotify.integrations')}</p>
+			<div class="-mx-2 mb-3 flex flex-col border-b border-white/10 pb-2">
+				{#each [{ label: 'Discord', on: prefs.discordRpc, status: prefs.discordRpc ? t('spotify.status_on') : t('spotify.status_off'), tab: 'discord' as const }, { label: 'Last.fm', on: lastfm.connected, status: lastfm.connected ? (lastfm.username ?? t('spotify.status_on')) : t('spotify.not_connected'), tab: 'scrobbling' as const }, { label: 'ListenBrainz', on: listenbrainz.connected, status: listenbrainz.connected ? (listenbrainz.username ?? t('spotify.status_on')) : t('spotify.not_connected'), tab: 'scrobbling' as const }] as row (row.label)}
+					<button
+						class="flex h-10 cursor-pointer items-center gap-3 rounded-[2px] px-3 text-left text-sm text-white/90 hover:bg-white/10"
+						onclick={() => {
+							menuOpen = false;
+							ui.settingsFocus = row.tab;
+							ui.settingsOpen = true;
+						}}
+					>
+						<span class="size-2 shrink-0 rounded-full {row.on ? 'bg-[#1ed760]' : 'bg-white/25'}"></span>
+						<span class="flex-1">{row.label}</span>
+						<span class="truncate text-xs text-[#b3b3b3]">{row.status}</span>
+					</button>
+				{/each}
+			</div>
+		{/if}
 		{#if auth.account?.signedIn}
 			<div class="mb-3">
 				<div class="truncate text-sm font-medium">{auth.account.name ?? t('nav.account')}</div>

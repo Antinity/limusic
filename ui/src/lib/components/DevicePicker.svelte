@@ -8,6 +8,7 @@
 		PlusSignIcon,
 		Settings02Icon,
 		SmartPhone01Icon,
+		UserGroup02Icon,
 		VolumeHighIcon
 	} from '@hugeicons/core-free-icons';
 	import * as Popover from '$lib/components/ui/popover';
@@ -15,6 +16,8 @@
 	import * as api from '$lib/api';
 	import { link } from '$lib/link.svelte';
 	import { playback, toast, ui } from '$lib/player.svelte';
+	import { lt } from '$lib/lt.svelte';
+	import { spotifyMode } from '$lib/spotify.svelte';
 	import { t } from '$lib/i18n.svelte';
 
 	let open = $state(false);
@@ -153,6 +156,30 @@
 				</span>
 				{link.devices.length ? t('settings.devices.link_another') : t('settings.devices.link_phone')}
 			</button>
+			<!-- Spotify mode: Listen Together sits with the devices, as Spotify's Jam does in Connect. -->
+			{#if spotifyMode.on}
+				<button
+					class="flex w-full cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-left transition hover:bg-foreground/10"
+					onclick={() => {
+						open = false;
+						ui.ltOpen = true;
+					}}
+				>
+					<span
+						class="flex size-8 shrink-0 items-center justify-center rounded-md {lt.role !== 'none'
+							? 'bg-primary/15 text-primary'
+							: 'text-muted-foreground'}"
+					>
+						<HugeiconsIcon icon={UserGroup02Icon} class="size-4" />
+					</span>
+					<span class="min-w-0 flex-1">
+						<span class="block truncate text-sm font-medium {lt.role !== 'none' ? 'text-primary' : ''}">{t('nav.listen_together')}</span>
+						<span class="block truncate text-xs text-muted-foreground">
+							{lt.role !== 'none' ? t('spotify.listen_together_live') : t('spotify.listen_together_hint')}
+						</span>
+					</span>
+				</button>
+			{/if}
 		</div>
 	</Popover.Content>
 </Popover.Root>

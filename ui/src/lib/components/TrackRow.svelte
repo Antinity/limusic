@@ -18,6 +18,9 @@
 	import { lt } from '$lib/lt.svelte';
 	import { goto } from '$app/navigation';
 	import { anySaved, isLiked, openAddManyToPlaylist, playback, ratingOf, savedPlaylists, toast, toggleRating } from '$lib/player.svelte';
+	import { spotifyMode } from '$lib/spotify.svelte';
+	import SpLikeButton from './spotify/SpLikeButton.svelte';
+	import SpEqualizer from './spotify/SpEqualizer.svelte';
 	import { addedLabel, addedTitle, CELL, END, TITLE, type TrackColumn } from '$lib/trackcolumns';
 	import { tagOf } from '$lib/stats';
 	import { myPlays } from './TrackColumns.svelte';
@@ -157,6 +160,17 @@
 			select(e.shiftKey);
 			return;
 		}
+		// Spotify mode: a click selects the row (it takes focus, which is what the theme highlights)
+		// and a double click plays it, as in Spotify. Enter still plays it.
+		if (spotifyMode.on) {
+			(e.currentTarget as HTMLElement).focus();
+			return;
+		}
+		if (togglesPause) return togglePause();
+		onplay();
+	}
+	function dblclickRow() {
+		if (!spotifyMode.on || selectable) return;
 		if (togglesPause) return togglePause();
 		onplay();
 	}
@@ -254,7 +268,11 @@
 	role="button"
 	tabindex="0"
 	data-ctx
+	data-track-row
+	data-active={active ? '' : undefined}
+	data-indexed={index !== undefined ? '' : undefined}
 	onclick={clickRow}
+	ondblclick={dblclickRow}
 	onkeydown={onKey}
 	data-selection-key={selectionKey}
 	data-selected={selectable ? selected : undefined}
@@ -298,6 +316,7 @@
 		<div class="flex min-w-0 shrink-0 items-center gap-3">
 			{#if index !== undefined}
 				<span
+					data-tr-index
 					class="relative w-5 shrink-0 text-center text-xs {active
 						? 'text-primary'
 						: 'text-muted-foreground'}"
@@ -306,7 +325,13 @@
 					<span class={active ? 'invisible' : selectable ? '' : 'group-hover:invisible'}>
 						{index + 1}
 					</span>
-					{#if active}
+					{#if active && spotifyMode.on}
+						<!-- Spotify's bouncing bars (SpEqualizer says why the loop is allowed there). -->
+						<SpEqualizer
+							playing={!playback.paused}
+							class="absolute inset-0 m-auto {selectable ? '' : 'group-hover:invisible'}"
+						/>
+					{:else if active}
 						<!-- The playing row's mark in place of its number. Still, on purpose: anything that
 						     loops keeps the compositor from ever idling while a track plays. -->
 						<HugeiconsIcon
@@ -332,11 +357,12 @@
 			{/if}
 			{#if !hideThumb}
 				{#if song.thumbnail}
-					<img src={thumb(song.thumbnail, 96)} alt="" class="h-10 w-10 shrink-0 rounded-md object-cover" loading="lazy" />
+					<img data-tr-art src={thumb(song.thumbnail, 96)} alt="" class="h-10 w-10 shrink-0 rounded-md object-cover" loading="lazy" />
 				{:else}
 					<!-- An untagged file has no artwork of its own. The logo keeps the row aligned with
 					     its neighbours. -->
 					<div
+						data-tr-art
 						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground/20"
 					>
 						<LogoMark class="size-3/4" />
@@ -346,7 +372,7 @@
 		</div>
 		<div class="min-w-0 flex-1">
 			<div class="flex min-w-0 items-center gap-2">
-				<span class="min-w-0 truncate text-sm font-medium {active ? 'text-primary' : ''}">
+				<span data-tr-title class="min-w-0 truncate text-sm font-medium {active ? 'text-primary' : ''}">
 					{song.title}
 				</span>
 				{#if song.queued_by}
@@ -357,7 +383,7 @@
 					</span>
 				{/if}
 			</div>
-			<div class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+			<div data-tr-sub class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
 				{#if columns && song.explicit}
 					<ExplicitIcon class="mr-0.5 h-3.5 w-3.5 shrink-0" />
 				{/if}
@@ -409,7 +435,7 @@
 		     its neighbours out from under their labels. Widths and breakpoints: `CELL`. -->
 		{#each columns as c (c)}
 			{#if c === 'album'}
-				<span class="truncate text-xs text-muted-foreground {CELL.album}">
+				<span data-tr-cell class="truncate text-xs text-muted-foreground {CELL.album}">
 					{#if song.album_id}
 						<button
 							class="block max-w-full cursor-pointer truncate text-left hover:text-foreground hover:underline"
@@ -426,6 +452,7 @@
 				</span>
 			{:else if c === 'added'}
 				<span
+					data-tr-cell
 					class="truncate text-xs text-muted-foreground {CELL.added}"
 					title={song.added_at ? addedTitle(song.added_at, tagOf(currentLocale.id)) : undefined}
 				>
@@ -436,13 +463,13 @@
 					{#if song.added_by_avatars?.length}{@render avatars()}{/if}
 				</span>
 			{:else if c === 'plays'}
-				<span class="truncate text-xs tabular-nums text-muted-foreground {CELL.plays}">
+				<span data-tr-cell class="truncate text-xs tabular-nums text-muted-foreground {CELL.plays}">
 					{song.play_count ?? ''}
 				</span>
 			{:else if c === 'mine'}
 				<!-- Blank, not 0: on a list you're still getting to know, the few you have played
 				     should stand out. -->
-				<span class="truncate text-xs tabular-nums text-muted-foreground {CELL.mine}">
+				<span data-tr-cell class="truncate text-xs tabular-nums text-muted-foreground {CELL.mine}">
 					{myPlays.counts[song.video_id] || ''}
 				</span>
 			{/if}
@@ -480,7 +507,14 @@
 				{/if}
 			</span>
 		{/if}
-		{#if showRating}
+		{#if showRating && spotifyMode.on}
+			<!-- Spotify's save button in place of the thumbs: on hover, and always once saved. -->
+			<SpLikeButton
+				liked={rated === 'like'}
+				onclick={() => toggleRating(song, 'like')}
+				class={rated === 'like' ? '' : 'invisible group-focus-within:visible group-hover:visible'}
+			/>
+		{:else if showRating}
 			<!-- Hover-revealed, except on a row that carries a rating: at rest that filled thumb is the
 			     only place the state shows at all. Hidden rather than removed, so the duration and the ⋯
 			     don't shift sideways when the pointer arrives. `group-focus-within`, not the button's own
@@ -504,7 +538,7 @@
 			     5ch holds up to 59:59; an hour-long track still widens its own row. The slot stays
 			     empty for a row whose stored length didn't survive (a listen recorded without one,
 			     #911), or the row ends a few pixels over from its neighbours. -->
-			<span class="min-w-[5ch] shrink-0 text-right text-xs tabular-nums text-muted-foreground">{duration ?? ''}</span>
+			<span data-tr-cell class="min-w-[5ch] shrink-0 text-right text-xs tabular-nums text-muted-foreground">{duration ?? ''}</span>
 		{/if}
 		{#if compact}
 			<!-- Persistent, not hover-only: a filled heart is state the row has to keep showing. -->

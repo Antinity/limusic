@@ -20,6 +20,7 @@ import { clearCached, invalidateCached, LIBRARY_SONGS_KEY } from './pagecache';
 import * as pl from './personal';
 import type { Personal } from './personal';
 import { appearance, applyLinkedLook, pushLook } from './theme.svelte';
+import { spotifyMode } from './spotify.svelte';
 import { currentLocale, pushLocaleToRust, t } from './i18n.svelte';
 import { friendlyNetError, isUnreachable } from './neterr';
 import { whenBackOnline } from './reconnect';
@@ -381,9 +382,11 @@ export function forgetVideoUrl(videoId: string) {
 	api.forgetVideoStream(videoId).catch(() => {});
 }
 
-/** No-op when the user has turned the auto-open off (#64): playback starts, the view stays put. */
+/** No-op when the user has turned the auto-open off (#64): playback starts, the view stays put.
+ *  No-op in Spotify mode too: there the playing track lives in the right-hand panel, which stays
+ *  as open or closed as the user left it, and this full view is the panel's expand button. */
 export const openPlayer = () => {
-	if (appearance.openPlayerOnPlay) np.open = true;
+	if (appearance.openPlayerOnPlay && !spotifyMode.on) np.open = true;
 };
 
 /** Play one track (a search row, a song card, a shelf), and show it. */
@@ -1634,7 +1637,7 @@ export const ui = $state({
 	toast: null as Toast | null,
 	settingsOpen: false, // the settings modal
 	tempoPitchOpen: false, // playback effects stay open when the current track menu is replaced
-	settingsFocus: null as 'lyrics' | 'limusic' | 'scrobbling' | 'devices' | 'karaoke' | null, // a section to open settings on, once
+	settingsFocus: null as 'lyrics' | 'limusic' | 'scrobbling' | 'discord' | 'devices' | 'karaoke' | null, // a section to open settings on, once
 	scrobbleTrack: null as SongItem | null, // "Edit scrobble" from a track menu: the track to edit
 	ltOpen: false, // the Listen Together modal
 	ltPendingInvite: null as string | null, // pre-filled invite from a `limusic://listen/...` deep link

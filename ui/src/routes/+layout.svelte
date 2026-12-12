@@ -31,6 +31,12 @@
 	import { blockForeignDrag, dragScroll } from '$lib/dnd';
 	import { notePress, skipSelectClick, suppressNative } from '$lib/menu';
 	import Sidebar from '$lib/components/Sidebar.svelte';
+	import SpLibrary from '$lib/components/spotify/SpLibrary.svelte';
+	import SpRightPanel from '$lib/components/spotify/SpRightPanel.svelte';
+	import SpLyrics from '$lib/components/spotify/SpLyrics.svelte';
+	import SpTooltips from '$lib/components/spotify/SpTooltips.svelte';
+	import SpPanelStrip from '$lib/components/spotify/SpPanelStrip.svelte';
+	import { libShown, sp, spotifyMode, togglePanel } from '$lib/spotify.svelte';
 	import Titlebar from '$lib/components/Titlebar.svelte';
 	import ResizeBorders from '$lib/components/ResizeBorders.svelte';
 	import PlayerBar from '$lib/components/PlayerBar.svelte';
@@ -153,6 +159,12 @@
 	const showQueue = $derived(queueOpen && !tabbed);
 	const showLyrics = $derived(lyricsOpen && !tabbed);
 	const showComments = $derived(commentsOpen && !tabbed);
+	// Spotify mode (spotify.svelte.ts) swaps the sidebar for Your Library and the floating panels
+	// for its own right-hand panel and lyrics view; the player bar's buttons drive those instead.
+	const spotify = $derived(spotifyMode.on);
+	// What the right side takes from the page: the open panel, or the 32px strip left of it while it
+	// is closed and something plays (SpPanelStrip), or nothing.
+	const spPanelW = $derived(sp.panel && playback.now ? sp.panelWidth : playback.now ? 32 : 0);
 	// A local file has no YouTube comments, and the bar and the view hide their comments buttons for
 	// it, so nothing could close them: comments count as closed. Docked, the panel goes; tabbed, the
 	// view goes back to the tab that was open before comments. Opened again on a YouTube track as usual.
@@ -302,7 +314,16 @@
 	onclickcapture={skipSelectClick}
 />
 
-<svelte:head><link rel="icon" href={favicon} /></svelte:head>
+<svelte:head>
+	<link rel="icon" href={favicon} />
+	<!-- Spotify mode: the views over the page (player view, lyrics, the expanded library) are inset
+	     by Your Library's and the right panel's widths. A rule that matches only them, rewritten as
+	     the panels are dragged, rather than a property on the shell: one there is inherited by every
+	     element on the page, which would restyle all of it on every frame of a drag. -->
+	{#if spotify}
+		{@html `<style>.theme-spotify :is([data-np-view],[data-sp-overlay],[data-sp-expanded]){--sp-lib-w:${libShown.width}px;--sp-panel-w:${spPanelW}px}</style>`}
+	{/if}
+</svelte:head>
 <ModeWatcher />
 
 <!-- The mini player is the whole window when it is the window: no titlebar, no sidebar, no routes,
@@ -338,9 +359,14 @@
 		{/if}
 		<ResizeBorders />
 		<Titlebar />
-		<!-- relative: the queue and lyrics panels are absolute overlays inside it (see QueuePanel). -->
-		<div class="relative flex min-h-0 flex-1">
-			<Sidebar />
+		<!-- relative: the queue and lyrics panels are absolute overlays inside it (see QueuePanel).
+		     Spotify mode: the views over the page are inset by the panels' widths (see the style
+		     below). -->
+		<div
+			data-app-body
+			class="relative flex min-h-0 flex-1"
+		>
+			{#if spotify}<SpLibrary />{:else}<Sidebar />{/if}
 			<!-- dragScroll: dragging a card up to home's Shortcuts grid has to be possible from anywhere in
 			     the feed, so aiming at the top edge scrolls this container while the drag is in flight. -->
 			<main
@@ -360,18 +386,32 @@
 			     parking container until the view borrows the picture. Not on Linux, where mpv draws the
 			     picture itself (prefs.nativeVideo). -->
 			{#if !prefs.nativeVideo}<VideoSurface />{/if}
-			{#if np.open && playback.now}<NowPlaying
-					queueOpen={showQueue}
-					lyricsOpen={showLyrics || showComments}
-					onLyrics={() => ((lyricsOpen = true), (commentsOpen = false))}
-				/>{/if}
-			<!-- Lyrics before queue: side by side over the page, lyrics on the left, queue on the right. -->
-			{#if showLyrics}<LyricsPanel onClose={() => (lyricsOpen = false)} queueOpen={showQueue} />{/if}
-			{#if showComments}<CommentsPanel
-					onClose={() => (commentsOpen = false)}
-					queueOpen={showQueue}
-				/>{/if}
-			{#if showQueue}<QueuePanel onClose={() => (queueOpen = false)} />{/if}
+			{#if spotify}
+				<!-- The right panel is beside the page, not over it; `queueOpen` tells the player
+				     view to stop short of it the way it stops short of the queue panel. -->
+				{#if np.open && playback.now}<NowPlaying
+						queueOpen={true}
+						lyricsOpen={false}
+						onLyrics={() => (sp.lyrics = 'page')}
+					/>{/if}
+				{#if sp.lyrics && playback.now}<SpLyrics />{/if}
+				<!-- Your Library expanded over the page, which keeps its place underneath. -->
+				{#if sp.libExpanded}<SpLibrary expanded />{/if}
+				{#if sp.panel && playback.now}<SpRightPanel />{:else if playback.now}<SpPanelStrip />{/if}
+			{:else}
+				{#if np.open && playback.now}<NowPlaying
+						queueOpen={showQueue}
+						lyricsOpen={showLyrics || showComments}
+						onLyrics={() => ((lyricsOpen = true), (commentsOpen = false))}
+					/>{/if}
+				<!-- Lyrics before queue: side by side over the page, lyrics on the left, queue on the right. -->
+				{#if showLyrics}<LyricsPanel onClose={() => (lyricsOpen = false)} queueOpen={showQueue} />{/if}
+				{#if showComments}<CommentsPanel
+						onClose={() => (commentsOpen = false)}
+						queueOpen={showQueue}
+					/>{/if}
+				{#if showQueue}<QueuePanel onClose={() => (queueOpen = false)} />{/if}
+			{/if}
 		</div>
 		{#if playback.now}
 			<!-- Slides up from its own height on first play; leaves instantly (bar removal is rare).
@@ -379,26 +419,44 @@
 			     so a z on the footer inside would be trapped under it. The now-playing view is z-20 and
 			     earlier in the DOM, which is what puts it behind the bar as it slides in and out. -->
 			<div class="relative z-20" in:fly={{ y: 64, duration: 250, easing: cubicOut }}>
-				<PlayerBar
-					onToggleQueue={() => (tabbed ? (np.tab = 'queue') : (queueOpen = !queueOpen))}
-					queueOpen={tabbed ? np.tab === 'queue' : queueOpen}
-					onToggleLyrics={() => {
-						if (tabbed) np.tab = 'lyrics';
-						else {
-							lyricsOpen = !lyricsOpen;
-							if (lyricsOpen) commentsOpen = false;
-						}
-					}}
-					lyricsOpen={tabbed ? np.tab === 'lyrics' : lyricsOpen}
-					onToggleComments={() => {
-						if (tabbed) np.tab = 'comments';
-						else {
-							commentsOpen = !commentsOpen;
-							if (commentsOpen) lyricsOpen = false;
-						}
-					}}
-					commentsOpen={tabbed ? np.tab === 'comments' : commentsOpen}
-				/>
+				{#if spotify}
+					<PlayerBar
+						onToggleQueue={() => togglePanel('queue')}
+						queueOpen={sp.panel === 'queue'}
+						onToggleLyrics={() => {
+							// One button for wherever the lyrics are: it closes them there, or opens
+							// them over the page.
+							if (sp.lyrics || sp.panel === 'lyrics') {
+								sp.lyrics = false;
+								if (sp.panel === 'lyrics') togglePanel('np');
+							} else sp.lyrics = 'page';
+						}}
+						lyricsOpen={!!sp.lyrics || sp.panel === 'lyrics'}
+						onToggleComments={() => togglePanel('comments')}
+						commentsOpen={sp.panel === 'comments'}
+					/>
+				{:else}
+					<PlayerBar
+						onToggleQueue={() => (tabbed ? (np.tab = 'queue') : (queueOpen = !queueOpen))}
+						queueOpen={tabbed ? np.tab === 'queue' : queueOpen}
+						onToggleLyrics={() => {
+							if (tabbed) np.tab = 'lyrics';
+							else {
+								lyricsOpen = !lyricsOpen;
+								if (lyricsOpen) commentsOpen = false;
+							}
+						}}
+						lyricsOpen={tabbed ? np.tab === 'lyrics' : lyricsOpen}
+						onToggleComments={() => {
+							if (tabbed) np.tab = 'comments';
+							else {
+								commentsOpen = !commentsOpen;
+								if (commentsOpen) lyricsOpen = false;
+							}
+						}}
+						commentsOpen={tabbed ? np.tab === 'comments' : commentsOpen}
+					/>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -410,6 +468,7 @@
 	{#if ui.recapOpen}<Recap />{/if}
 
 	<CommandPalette />
+	{#if spotify}<SpTooltips />{/if}
 	<KeyboardShortcuts />
 	<AddToPlaylist />
 	<NewPlaylistDialog />

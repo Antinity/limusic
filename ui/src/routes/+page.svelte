@@ -7,6 +7,7 @@
 		ArrowUpBigIcon,
 		DashboardSquareEditIcon,
 		IterationCcwIcon,
+		ListRestartIcon,
 		MusicNote01Icon,
 		ViewOffSlashIcon
 	} from '@hugeicons/core-free-icons';
@@ -46,6 +47,18 @@
 		recentItems
 	} from '$lib/personal';
 	import { getCached, putCached } from '$lib/pagecache';
+	import { spotifyMode } from '$lib/spotify.svelte';
+	import SpShelf from '$lib/components/spotify/SpShelf.svelte';
+	import SpRecapBanner from '$lib/components/spotify/SpRecapBanner.svelte';
+	import SpPlayButton from '$lib/components/spotify/SpPlayButton.svelte';
+	import ItemMenu from '$lib/components/ItemMenu.svelte';
+	import LogoMark from '$lib/components/LogoMark.svelte';
+	import ShortcutPicker from '$lib/components/ShortcutPicker.svelte';
+	import { artistPage, openItem, playItem } from '$lib/browse';
+	import { thumb } from '$lib/thumb';
+	import { artworkAccent } from '$lib/artcolor';
+	import { setDragItem } from '$lib/dnd';
+	import { MAX_PICKS } from '$lib/personal';
 
 	const FORGOTTEN_KEY = 'home:forgotten';
 
@@ -130,12 +143,17 @@
 	let editing = $state(false);
 	const hidden = $derived(hiddenSections(personal));
 	/** Ours above the feed, in the order they sit on a home nobody has arranged. */
-	const local = $derived<Block[]>([
-		{ id: SHORTCUTS, key: SHORTCUTS, title: t('home.shortcuts') },
-		{ id: RECENT, key: RECENT, title: t('home.jump_back_in') },
-		{ id: FAMILIAR, key: FAMILIAR, title: t('home.familiar_artists') },
-		{ id: FORGOTTEN, key: FORGOTTEN, title: t('home.forgotten_favourites') }
-	]);
+	// Spotify's home opens on its grid of recent tiles, which is what Jump back in becomes in Spotify
+	// mode, so there it comes ahead of Shortcuts on a home nobody has arranged.
+	const local = $derived.by<Block[]>(() => {
+		const shortcuts = { id: SHORTCUTS, key: SHORTCUTS, title: t('home.shortcuts') };
+		const recents = { id: RECENT, key: RECENT, title: t('home.jump_back_in') };
+		return [
+			...(spotifyMode.on ? [recents, shortcuts] : [shortcuts, recents]),
+			{ id: FAMILIAR, key: FAMILIAR, title: t('home.familiar_artists') },
+			{ id: FORGOTTEN, key: FORGOTTEN, title: t('home.forgotten_favourites') }
+		];
+	});
 	/** Below the feed until the user moves it. */
 	const live = $derived<Block>({ id: LIVE, key: LIVE, title: t('home.live_now') });
 	/**
@@ -377,8 +395,345 @@
 		playback.now?.videoId;
 		seedOnRepeatPick();
 	});
+
+	// --- Spotify mode -------------------------------------------------------------------------
+	// The grid of eight tiles at the top: what Jump back in holds, topped up from the library when
+	// there is little history yet, so a new install still opens on something to play.
+	const GRID = 8;
+	const gridItems = $derived.by<BrowseItem[]>(() => {
+		if (!spotifyMode.on) return [];
+		const out: BrowseItem[] = recent.slice(0, GRID);
+		const seen = new Set([...pinned, ...out.map((i) => i.id)]);
+		for (const item of library.items) {
+			if (out.length >= GRID) break;
+			if (item.kind === 'song' || seen.has(item.id)) continue;
+			seen.add(item.id);
+			out.push(item);
+		}
+		return out;
+	});
+	// The user's pinned picks, as a shelf of their own (live library rows win, as on the grid, #67).
+	const picks = $derived(spotifyMode.on ? personal.picks.map((p) => freshen(p, library.items)) : []);
+	let picking = $state(false);
+
+	const isActive = (item: BrowseItem) =>
+		item.kind === 'song'
+			? playback.now?.videoId === item.id
+			: playback.queue.sourceId === item.id && !!playback.queue.items[playback.queue.currentIndex];
+	let tileBusy = $state<string | null>(null);
+	async function playTile(item: BrowseItem) {
+		if (isActive(item)) return api.togglePause();
+		if (tileBusy) return;
+		tileBusy = item.id;
+		try {
+			await playItem(item);
+		} finally {
+			tileBusy = null;
+		}
+	}
+	// A dead cover degrades to the placeholder, keyed by URL as Shortcuts does (#138).
+	let tileFailed = $state<Record<string, boolean>>({});
+
+	// The wash behind the top of the page takes the colour of the tile under the pointer, as
+	// Spotify's does, and goes back to grey when it leaves the grid. Covers are read once and cached.
+	let wash = $state<string | null>(null);
+	let washFor: string | undefined;
+	function tint(item: BrowseItem | null) {
+		const url = item ? thumb(item.thumbnail, 120) : undefined;
+		washFor = url;
+		if (!url) return void (wash = null);
+		artworkAccent(url).then((hex) => washFor === url && (wash = hex));
+	}
+
+	// Familiar artists as round artist cards. The same lookups FamiliarArtists makes (its play
+	// counts, then each artist's page for the name and photo, shared with the artist route's
+	// cache), fired once, and only while the section is on screen.
+	let familiar = $state<{ items: BrowseItem[]; plays: Map<string, number> } | null>(null);
+	let familiarAsked = false;
+	async function loadFamiliar() {
+		const top = (await api.topArtists(30).catch(() => []))
+			.flatMap(({ id, plays }) => (id?.startsWith('UC') ? [{ id, plays }] : []))
+			.slice(0, GRID);
+		const pages = await Promise.all(
+			top.map(async ({ id, plays }) => {
+				const page = await artistPage(id);
+				return page?.name ? { id, plays, page } : null;
+			})
+		);
+		const found = pages.filter((p): p is NonNullable<typeof p> => !!p);
+		familiar = {
+			items: found.map(({ id, page }) => ({
+				kind: 'artist',
+				id,
+				title: page.name!,
+				thumbnail: page.avatar ?? page.thumbnail
+			})),
+			plays: new Map(found.map(({ id, plays }) => [id, plays]))
+		};
+	}
+	$effect(() => {
+		if (!spotifyMode.on || selected || hidden.has(FAMILIAR) || familiarAsked) return;
+		familiarAsked = true;
+		untrack(loadFamiliar);
+	});
+
+	// Live now, fetched as LiveNow does; nothing is drawn while none are on air.
+	let liveItems = $state<BrowseItem[]>([]);
+	let liveAsked = false;
+	$effect(() => {
+		if (!spotifyMode.on || selected || hidden.has(LIVE) || liveAsked) return;
+		liveAsked = true;
+		api.getLiveNow()
+			.then((found) => (liveItems = found.map((i) => ({ ...i, live: true }))))
+			.catch(() => {});
+	});
+
+	const spChip = (active: boolean) =>
+		`h-8 shrink-0 cursor-pointer rounded-full px-3 text-sm transition-colors ${
+			active ? 'bg-white text-black' : 'bg-white/[.07] text-white hover:bg-white/[.14]'
+		}`;
 </script>
 
+{#snippet feedTail(count: number)}
+	{#if moreError}
+		<div class="p-3 text-center">
+			<Button variant="outline" size="sm" onclick={loadMore} disabled={loadingMore}>
+				{loadingMore ? t('common.loading') : t('common.try_again')}
+			</Button>
+		</div>
+	{:else}
+		<!-- The loader only while a page is actually in flight; the sentinel above it is what
+		     triggers the fetch when it scrolls into range. -->
+		<div class="flex flex-col gap-12" aria-busy={loadingMore}>
+			<!-- Remounted per page: a page whose shelves home doesn't show leaves the sentinel
+			     in view, and the observer only fires on entering it. -->
+			{#key count}<div {@attach sentinel}></div>{/key}
+			{#if loadingMore}<div class="flex justify-center py-10"><LimusicLoader /></div>{/if}
+		</div>
+	{/if}
+{/snippet}
+
+{#if spotifyMode.on}
+<!-- Spotify's home: a colour wash behind the top, the sticky chip row, the grid of recent tiles,
+     then every section as one row of square cards. Same feed, arrangement and loading as below. -->
+<div class="relative isolate">
+	<div class="pointer-events-none absolute inset-x-0 top-0 h-[400px]" {@attach watchScroll}></div>
+	<div
+		class="pointer-events-none absolute inset-x-0 top-0 -z-10 h-64 bg-[linear-gradient(rgb(0_0_0/0.6),var(--background))] transition-colors duration-500"
+		style:background-color={wash ?? '#535353'}
+	></div>
+	<div class="h-px" {@attach stickWatch}></div>
+	<!-- Opaque once pinned so the feed scrolls under it, clear before that so the wash shows through. -->
+	<div class="sticky top-0 z-20 flex h-16 items-center gap-2 px-6 {stuck ? 'bg-background' : ''}">
+		{#if showChips}
+			<div class="rail flex min-w-0 gap-2 overflow-x-auto">
+				<button onclick={() => load(null)} class={spChip(!selected)}>{t('common.all')}</button>
+				{#each chips as chip (chip.params)}
+					<button
+						onclick={() => load(selected === chip.params ? null : chip.params)}
+						class={spChip(selected === chip.params)}
+					>
+						{chip.title}
+					</button>
+				{/each}
+			</div>
+		{:else if loading && personal.home.chips}
+			<div class="flex min-w-0 gap-2 overflow-hidden" aria-hidden="true">
+				{#each ['w-10', 'w-16', 'w-20', 'w-14', 'w-24'] as w, i (i)}
+					<div class="h-8 shrink-0 rounded-full bg-white/[.07] {w}"></div>
+				{/each}
+			</div>
+		{/if}
+		<button
+			onclick={() => (editing = true)}
+			class="ml-1 flex h-8 shrink-0 cursor-pointer items-center gap-1.5 px-1 text-sm font-bold text-[#b3b3b3] transition-colors hover:text-white"
+		>
+			<HugeiconsIcon icon={DashboardSquareEditIcon} class="h-4 w-4" />
+			{t('home.edit_home')}
+		</button>
+	</div>
+
+	{#snippet spSkeletons(n: number)}
+		{#each Array(n) as _, s (s)}
+			<section class="flex flex-col gap-2" aria-hidden="true">
+				<div class="my-1 h-6 w-48 rounded-full bg-white/[.07]"></div>
+				<div
+					class="-mx-3 grid auto-rows-[0] grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))] grid-rows-[auto] overflow-hidden"
+				>
+					{#each Array(GRID) as _, i (i)}
+						<div class="flex flex-col gap-2 p-3">
+							<div class="aspect-square w-full rounded-md bg-white/[.07]"></div>
+							<div class="mt-1 h-3.5 w-4/5 rounded-full bg-white/[.07]"></div>
+							<div class="h-3 w-1/2 rounded-full bg-white/[.07]"></div>
+						</div>
+					{/each}
+				</div>
+			</section>
+		{/each}
+	{/snippet}
+
+	{#snippet spGrid()}
+		<!-- Two columns, four once the page is wide enough, measured on the page rather than the
+		     window since the side panels take a share of it. -->
+		<div class="@container">
+			<div
+				role="group"
+				aria-label={t('home.jump_back_in')}
+				class="grid grid-cols-2 gap-2 @min-[52rem]:grid-cols-4"
+				onpointerleave={() => tint(null)}
+			>
+				{#each gridItems as item (item.id)}
+					{@const active = isActive(item)}
+					{@const playing = active && !playback.paused}
+					<div class="group/tile relative" data-ctx>
+						<div
+							role="button"
+							tabindex="0"
+							onpointerenter={() => tint(item)}
+							draggable="true"
+							ondragstart={(e) => setDragItem(e, item)}
+							onclick={() => openItem(item)}
+							onkeydown={(e) => {
+								if (e.target !== e.currentTarget) return;
+								if (e.key === 'Enter' || e.key === ' ') {
+									e.preventDefault();
+									openItem(item);
+								}
+							}}
+							title={item.title}
+							class="flex h-12 cursor-pointer items-center gap-2 overflow-hidden rounded bg-white/10 pr-2 transition-colors hover:bg-white/20 @min-[52rem]:h-16 @min-[52rem]:gap-4"
+						>
+							<div class="relative aspect-square h-full shrink-0 overflow-hidden rounded-l bg-[#282828]">
+								{#if item.id === api.ON_REPEAT_ID}
+									<div class="flex h-full w-full items-center justify-center bg-primary/15 text-primary">
+										<HugeiconsIcon icon={ListRestartIcon} class="h-1/2 w-1/2" />
+									</div>
+								{:else if item.thumbnail && !tileFailed[item.thumbnail]}
+									<img
+										src={thumb(item.thumbnail, 120)}
+										alt=""
+										class="h-full w-full object-cover"
+										loading="lazy"
+										draggable="false"
+										onerror={() => (tileFailed = { ...tileFailed, [item.thumbnail!]: true })}
+									/>
+								{:else}
+									<LogoMark class="absolute inset-0 m-auto size-1/2 text-white/20" />
+								{/if}
+							</div>
+							<p class="min-w-0 flex-1 truncate text-sm font-bold text-white">{item.title}</p>
+							<!-- Comes up on hover, and stays while the tile is what is playing. -->
+							<SpPlayButton
+								size="sm"
+								{playing}
+								busy={tileBusy === item.id}
+								label={playing ? t('player.pause') : t('a11y.play_item', { title: item.title })}
+								onclick={() => playTile(item)}
+								class="shadow-[0_8px_8px_rgb(0_0_0/0.3)] {active || tileBusy === item.id
+									? ''
+									: 'opacity-0 focus-visible:shown group-hover/tile:shown'}"
+							/>
+						</div>
+						<ItemMenu {item} triggerClass="sr-only" />
+					</div>
+				{/each}
+			</div>
+		</div>
+	{/snippet}
+
+	<div class="flex flex-col gap-6 px-6 pb-8 pt-2">
+		{#if !selected}<SpRecapBanner />{/if}
+		{#each visible as block (block.id)}
+			{#if block.shelf}
+				<SpShelf
+					title={block.title}
+					items={block.shelf.items}
+					onMore={block.shelf.moreBrowseId ? () => showMore(block.shelf!) : undefined}
+				/>
+			{:else if block.key === RECENT}
+				{#if gridItems.length}{@render spGrid()}{/if}
+			{:else if block.key === SHORTCUTS}
+				<!-- Its own heading rather than SpShelf's, whose title links to "Show all": here the
+				     action beside it is adding a shortcut, not a page of more. Nothing when empty: any
+				     card's menu pins one. -->
+				{#if picks.length}
+					<section class="flex flex-col gap-2">
+						<div class="flex items-end justify-between gap-4">
+							<h2 class="truncate text-2xl font-bold tracking-[-0.01em] text-white">{block.title}</h2>
+							{#if picks.length < MAX_PICKS}
+								<button
+									class="shrink-0 cursor-pointer pb-1 text-sm font-bold text-[#b3b3b3] hover:underline"
+									onclick={() => (picking = true)}
+								>
+									{t('common.add')}
+								</button>
+							{/if}
+						</div>
+						<SpShelf items={picks} />
+					</section>
+				{/if}
+			{:else if block.key === FAMILIAR}
+				{#if familiar && familiar.items.length >= 3}
+					<SpShelf
+						title={block.title}
+						items={familiar.items}
+						subtitle={(i) => t('library.play_count', { count: familiar?.plays.get(i.id) ?? 0 })}
+					/>
+				{/if}
+			{:else if block.key === LIVE}
+				{#if liveItems.length}<SpShelf title={block.title} items={liveItems} />{/if}
+			{:else if forgotten}
+				<SpShelf
+					title={forgotten.title}
+					items={forgotten.items}
+					onMore={forgotten.moreBrowseId ? () => showMore(forgotten!) : undefined}
+				/>
+			{:else if seeking}
+				{@render spSkeletons(1)}
+			{/if}
+		{/each}
+		{#if !selected && !visible.length && home?.sections.length && !loading && !loadingMore && !seeking}
+			<div class="flex flex-col items-center gap-4 py-20 text-center">
+				<p class="max-w-sm text-base font-bold text-white">{t('home.all_hidden')}</p>
+				{@render pill(t('home.edit_home'), () => (editing = true), false)}
+			</div>
+		{/if}
+		{#if loading}
+			{@render spSkeletons(3)}
+		{:else if error}
+			<ErrorState message={error} onRetry={() => load(selected)} />
+		{:else if !home?.sections.length}
+			<div class="flex flex-col items-center gap-4 py-20 text-center">
+				<p class="max-w-sm text-base font-bold text-white">
+					{auth.account?.signedIn ? t('home.feed_empty') : t('home.signed_out_hint')}
+				</p>
+				{#if auth.account?.signedIn}
+					{@render pill(t('common.try_again'), () => load(selected), false)}
+				{:else}
+					{@render pill(t('common.sign_in_google'), () => api.loginWebview(), true)}
+				{/if}
+			</div>
+		{:else if home.continuation}
+			{@render feedTail(home.sections.length)}
+		{/if}
+	</div>
+</div>
+
+{#snippet pill(label: string, onclick: () => void, primary: boolean)}
+	<button
+		{onclick}
+		class="h-12 cursor-pointer rounded-full px-8 text-base font-bold transition-[transform,background-color] {primary
+			? 'bg-[#1ed760] text-black hover:bg-[#3be477]'
+			: 'border border-[#7c7c7c] text-white hover:border-white'}"
+	>
+		{label}
+	</button>
+{/snippet}
+
+{#if picking}
+	<ShortcutPicker onclose={() => (picking = false)} />
+{/if}
+{:else}
 <!-- isolate: the header's artwork canvas sits at -z-10 and must stay inside this page, above the
      window's background rather than behind it. -->
 <div class="relative isolate">
@@ -530,26 +885,12 @@
 					{/if}
 				</div>
 			{:else if home.continuation}
-				{#if moreError}
-					<div class="p-3 text-center">
-						<Button variant="outline" size="sm" onclick={loadMore} disabled={loadingMore}>
-							{loadingMore ? t('common.loading') : t('common.try_again')}
-						</Button>
-					</div>
-				{:else}
-					<!-- The loader only while a page is actually in flight; the sentinel above it is what
-					     triggers the fetch when it scrolls into range. -->
-					<div class="flex flex-col gap-12" aria-busy={loadingMore}>
-						<!-- Remounted per page: a page whose shelves home doesn't show leaves the sentinel
-						     in view, and the observer only fires on entering it. -->
-						{#key home.sections.length}<div {@attach sentinel}></div>{/key}
-						{#if loadingMore}<div class="flex justify-center py-10"><LimusicLoader /></div>{/if}
-					</div>
-				{/if}
+				{@render feedTail(home.sections.length)}
 			{/if}
 		</div>
 	</div>
 </div>
+{/if}
 
 <RecapPopup bind:open={recapPopup} />
 
@@ -559,7 +900,7 @@
 		transition:fade={{ duration: 150 }}
 		onclick={() => scroller?.scrollTo({ top: 0, behavior: 'smooth' })}
 		aria-label={t('a11y.back_to_top')}
-		class="fixed right-6 z-10 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition-transform hover:scale-110 {playback.now
+		class="fixed right-6 z-10 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition-transform {playback.now
 			? 'bottom-24'
 			: 'bottom-6'}"
 	>

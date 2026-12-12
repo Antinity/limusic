@@ -30,6 +30,8 @@
 ></button>
 <aside
 	data-side-panel
+	data-expanded={expanded ? '' : undefined}
+	data-stacked={queueOpen ? '' : undefined}
 	transition:fly={{ x: 32, duration: 220, easing: cubicOut }}
 	class={expanded
 		? // ponytail: left offsets mirror Sidebar's w-16/lg:w-60 (and its manual collapse), right

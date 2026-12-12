@@ -1,3 +1,39 @@
+> [!NOTE]
+> ## Limusic, Spotify edition
+>
+> This is a fork of [Limusic](https://github.com/SimoHypers/limusic) that opens in a
+> **Spotify-style interface**: everything Limusic does, laid out the way Spotify's desktop app is.
+>
+> **[Download the latest release](https://github.com/Antinity/limusic-spotify/releases/latest)**
+>
+> What's different from upstream Limusic:
+>
+> - **Spotify's layout:** a resizable, collapsible Your Library panel (filters, sort, list and grid
+>   views, an expanded full-width library), a top bar with home and live search, and a resizable
+>   right panel for Now playing, the queue, lyrics and comments.
+> - **Spotify-style pages:** Home with filter chips, a recents grid and shelves of square cards;
+>   playlist, album and artist pages with cover-coloured headers, a sticky play bar and Spotify's
+>   track table; search with genre tiles, a top result and category chips.
+> - **Lyrics:** a live lyrics preview in the Now playing panel, lyrics over the page, in the side
+>   panel or full screen, on a gradient, solid or custom background.
+> - **Spotify's details:** its colours, motion, tooltips, context menus, save buttons and playing
+>   indicator. The Spotify Canvas plays in the Now playing panel when a Spotify account is linked.
+> - **Limusic's features, placed where Spotify keeps similar ones:** devices and Listen Together
+>   under the player bar's Connect button, integrations in the account menu, your Recap as a
+>   banner on Home, local files in Your Library. Settings stay Limusic's own.
+>
+> The Spotify look is the default; Limusic's own themes are still under Settings › Appearance.
+> Spotify's typeface is licensed, so the app ships a close free alternative (Figtree) and uses
+> Spotify's own fonts automatically if you have them installed.
+>
+> This edition updates from its own releases, not upstream's. Builds made outside upstream's CI
+> don't carry its Last.fm API keys, so Last.fm scrobbling may be unavailable (ListenBrainz works).
+>
+> *Not affiliated with, endorsed by or sponsored by Spotify. Spotify is a trademark of Spotify AB.
+> No Spotify logos, icons or fonts are included.*
+
+---
+
 <div align="center">
 
 <img src="./assets/docs/limusic-github-image.png" alt="Limusic Banner" width="100%">

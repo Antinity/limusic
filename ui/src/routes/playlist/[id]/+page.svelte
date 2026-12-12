@@ -25,8 +25,18 @@
 		ArrowUpDownIcon,
 		ComputerIcon,
 		SpotifyIcon,
-		Search01Icon
+		Search01Icon,
+		MoreHorizontalIcon,
+		PlusSignCircleIcon,
+		Tick02Icon,
+		ArrowDown01Icon,
+		Cancel01Icon,
+		RefreshIcon
 	} from '@hugeicons/core-free-icons';
+	import { spotifyMode } from '$lib/spotify.svelte';
+	import SpEntityHeader from '$lib/components/spotify/SpEntityHeader.svelte';
+	import SpStickyBar from '$lib/components/spotify/SpStickyBar.svelte';
+	import SpPlayButton from '$lib/components/spotify/SpPlayButton.svelte';
 	import { Button, buttonVariants } from '$lib/components/ui/button';
 	import { cn } from '$lib/utils';
 	import { Switch } from '$lib/components/ui/switch';
@@ -85,6 +95,7 @@
 		openAddManyToPlaylist,
 		openShare,
 		playFrom,
+		playingFrom,
 		shuffleFrom,
 		shuffleModeFor,
 		startRadio,
@@ -200,6 +211,7 @@
 		id;
 		dragFrom = null;
 		dropAt = null;
+		spSearchOpen = false;
 	});
 	// A random song's cover, the hero backdrop when the playlist has no cover of its own.
 	let bgImage = $state<string | null>(null);
@@ -1067,6 +1079,63 @@
 		else playFrom(asItem(), pl.items, null, sourceId, true, pl.continuation);
 	}
 
+	// --- Spotify mode --------------------------------------------------------------------------
+	// The header's colour (read off the cover), which the scrolled bar paints with too, and the
+	// big play button's wrapper, which that bar watches to know when to show.
+	let spColor = $state<string | null>(null);
+	let spPlayEl = $state<HTMLElement | null>(null);
+	// The filter as Spotify draws it: a search icon that opens into the box.
+	let spSearchOpen = $state(false);
+	// The big button pauses and resumes while this playlist is what the queue plays, as Spotify's
+	// does; otherwise it plays the playlist from the top, the same as Play.
+	const spPlaying = $derived(playingFrom(sourceId) && !playback.paused);
+	function spPlay() {
+		if (playingFrom(sourceId)) api.togglePause().catch((e) => toast.error(String(e)));
+		else playAll(null);
+	}
+	const SP_ICON =
+		'relative flex size-8 shrink-0 cursor-pointer items-center justify-center text-[#b3b3b3] transition-[color,transform] duration-100 hover:text-white disabled:cursor-default disabled:opacity-50 disabled:';
+
+	// The owner, only where it is known for sure: the signed-in user on a playlist of theirs, else
+	// the first part of the library row's subtitle, the part `ownedByUser` reads as the owner. A
+	// part with a digit in it is a track count, which is what a row saved on this machine leads with.
+	const spOwner = $derived.by((): { name: string; avatar?: string } | null => {
+		const me = auth.account?.signedIn ? auth.account.name?.trim() : undefined;
+		if (pl?.owned || editable || isLiked || isOnRepeat)
+			return me ? { name: me, avatar: auth.account?.thumbnail ?? undefined } : null;
+		const name = library.items.find((i) => i.id === id)?.subtitle?.split('•')[0].trim();
+		return name && !/\d/.test(name) ? { name } : null;
+	});
+	// Spotify's "20 songs, 1 hr 20 min". Only once every page is in: before then the count and the
+	// length would be of the rows loaded so far, so YouTube's own subtitle stands in for both.
+	const spSummary = $derived.by(() => {
+		if (!pl?.items.length || pl.continuation) return subtitle;
+		const n = pl.items.length;
+		const songs = n === 1 ? t('library.songs_count_one') : t('library.songs_count', { count: n });
+		const total = totalSeconds(pl.items);
+		return total === undefined ? songs : t('spotify.playlist.songs_length', { songs, length: lengthText(total) });
+	});
+
+	/** The rows' summed length in seconds, or undefined when any row has none to read ("4:05"). */
+	function totalSeconds(rows: SongItem[]): number | undefined {
+		let total = 0;
+		for (const row of rows) {
+			const parts = row.duration?.trim() ? row.duration.split(':').map(Number) : [NaN];
+			if (parts.some((n) => !Number.isFinite(n))) return undefined;
+			total += parts.reduce((s, n) => s * 60 + n, 0);
+		}
+		return total;
+	}
+
+	/** "1 hr 20 min", or "7 min 12 sec" under the hour, as Spotify writes a list's length. */
+	function lengthText(total: number): string {
+		const h = Math.floor(total / 3600);
+		const m = Math.floor((total % 3600) / 60);
+		return h
+			? t('spotify.playlist.length_hr_min', { hours: h, minutes: m })
+			: t('spotify.playlist.length_min_sec', { minutes: m, seconds: Math.round(total % 60) });
+	}
+
 	function openMenu(e: MouseEvent) {
 		anchor = anchorMenu(e);
 		menuOpen = true;
@@ -1226,6 +1295,344 @@
 	}}
 />
 
+<!-- The list and the suggestions under it, shared by both layouts. -->
+{#snippet trackList(pl: PlaylistPage)}
+	{#if shown.length}
+		<!-- Its width decides which columns fit (`fitColumns`). -->
+		<div bind:clientWidth={listPx}>
+			<TrackColumns available={availCols} columns={cols} selecting={selection.active} />
+			<!-- The padding stands in for the rows outside the window, so the scrollbar is the
+			     length of the whole playlist even though only ~30 rows exist.
+			     data-rows: what the scroller measures row 0's position from. -->
+			<div data-rows style="padding-top:{win.padTop}px;padding-bottom:{win.padBottom}px">
+				{#each shown.slice(win.start, win.end) as item, i (JSON.stringify([item.video_id, win.start + i]))}
+					{@const n = win.start + i}
+					<!-- data-row: what the scroller measures a row's real height from. -->
+					<div
+						role="listitem"
+						class="relative {canReorder ? 'select-none' : ''} {dragFrom === n ? 'opacity-40' : ''}"
+						draggable={canReorder && !moving && !!item.set_video_id}
+						ondragstart={(e) => onDragStart(e, n)}
+						ondragover={(e) => onDragOver(e, n)}
+						ondrop={onDrop}
+						data-row
+					>
+						{#if dropAt === n}
+							<div
+								class="pointer-events-none absolute inset-x-2 top-0 z-10 h-0.5 rounded-full bg-primary"
+							></div>
+						{:else if dropAt === n + 1 && n === shown.length - 1}
+							<div
+								class="pointer-events-none absolute inset-x-2 bottom-0 z-10 h-0.5 rounded-full bg-primary"
+							></div>
+						{/if}
+						<TrackRow
+							song={item}
+							{selection}
+							selectionKey={selection.visibleKeys[n]}
+							index={n}
+							columns={cols}
+							active={item.video_id === nowId}
+							onplay={() => playAll(n)}
+							onAdd={() => openAddToPlaylist(item)}
+							onRemove={isLiked || item.set_video_id
+								? () => removeTrack(item)
+								: undefined}
+						/>
+					</div>
+				{/each}
+			</div>
+		</div>
+	{:else if filtering}
+		<p class="p-4 text-sm text-muted-foreground">
+			{t('library.no_tracks_match_loading', {
+				query: applied.trim(),
+				loading: pl.continuation && !moreError ? t('library.still_loading') : ''
+			})}
+		</p>
+	{:else}
+		<p class="p-4 text-sm text-muted-foreground">{t('library.empty_playlist')}</p>
+		<!-- One of yours, so say how to fill it: the add lives on every song's menu, which is
+		     nowhere near this page. -->
+		{#if editable}
+			<div class="flex flex-wrap items-center gap-3 px-4">
+				<p class="text-sm text-muted-foreground">{t('library.empty_playlist_hint')}</p>
+				<Button variant="outline" size="sm" class="gap-2" href="/search">
+					<HugeiconsIcon icon={Search01Icon} class="h-4 w-4" /> {t('nav.search')}
+				</Button>
+			</div>
+		{/if}
+	{/if}
+	{#if pl.continuation}
+		{#if moreError}
+			<div class="p-3 text-center">
+				<Button variant="outline" size="sm" onclick={() => loadMore()} disabled={loadingMore}>
+					{loadingMore ? t('common.loading') : t('common.try_again')}
+				</Button>
+			</div>
+		{:else}
+			<div aria-busy={loadingMore}>
+				{#if loadingMore}
+					<div class="flex justify-center py-6"><LimusicLoader class="size-10" /></div>
+				{/if}
+			</div>
+		{/if}
+	{/if}
+{/snippet}
+
+{#snippet suggestions(pl: PlaylistPage)}
+	<!-- After the last row, so only once every page is in (`inline`; the corner dock reaches it
+	     before then), and not under a filter's matches, which it would read as part of. Kept
+	     mounted under a filter all the same, so clearing one doesn't fetch a fresh batch. Outside
+	     the list's wrapper so a re-sort doesn't dim it. Every playlist of yours on YouTube: one
+	     with no shelf of its own gets its radio's. -->
+	{#if editable && !isLocalList}
+		{#key id}
+			<PlaylistSuggestions
+				playlistId={id}
+				token={pl.suggestions}
+				current={() => pl?.items ?? []}
+				onadd={addSuggestion}
+				inline={!pl.continuation && !filtering}
+			/>
+		{/key}
+	{/if}
+{/snippet}
+
+<!-- Spotify mode: the coloured header, an action bar of round icon buttons on its fading tail, and
+     the same list under it. Every control here is one of the regular header's, redrawn. -->
+{#snippet spotifyPage(pl: PlaylistPage)}
+	<SpStickyBar
+		title={pl.title ?? t('common.playlist_singular')}
+		color={spColor}
+		sentinel={spPlayEl}
+		playing={spPlaying}
+		busy={preparing || resorting}
+		playLabel={spPlaying ? t('player.pause') : t('player.play')}
+		onplay={spPlay}
+	/>
+	<SpEntityHeader
+		variant="cover"
+		label={t('common.playlist_singular')}
+		title={pl.title ?? t('common.playlist_singular')}
+		image={art}
+		bind:color={spColor}
+	>
+		{#snippet meta()}
+			{#if pl.description}
+				<div class="mb-2 max-w-3xl">
+					<p class="whitespace-pre-line text-sm text-white/70 {expanded ? '' : 'line-clamp-2'}">
+						{pl.description}
+					</p>
+					{#if longDescription}
+						<button
+							class="cursor-pointer text-sm font-bold text-white hover:underline"
+							onclick={() => (expanded = !expanded)}
+						>
+							{expanded ? t('common.less') : t('common.more')}
+						</button>
+					{/if}
+				</div>
+			{/if}
+			<div class="flex flex-wrap items-center gap-1">
+				{#if spOwner}
+					<span class="flex items-center gap-1.5 font-bold text-white">
+						{#if spOwner.avatar}
+							<img src={spOwner.avatar} alt="" class="size-6 rounded-full object-cover" />
+						{/if}
+						{spOwner.name}
+					</span>
+				{/if}
+				{#if spSummary}
+					{#if spOwner}<span aria-hidden="true">•</span>{/if}
+					<span>{spSummary}</span>
+				{/if}
+				{#if isLocalList}
+					<span
+						class="ml-1 flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-xs text-white"
+						title={t('library.on_this_device_tooltip')}
+					>
+						<HugeiconsIcon icon={ComputerIcon} class="h-3 w-3" />
+						{t('library.on_this_device')}
+					</span>
+				{/if}
+				{#if pl.collaborative}
+					<span
+						class="ml-1 rounded-full bg-white/10 px-2 py-0.5 text-xs text-white"
+						title={t('library.collab_tooltip')}>{t('library.collab')}</span
+					>
+				{/if}
+			</div>
+		{/snippet}
+
+		<div class="flex flex-wrap items-center gap-x-6 gap-y-3 p-6">
+			<div bind:this={spPlayEl}>
+				<SpPlayButton
+					size="lg"
+					playing={spPlaying}
+					busy={preparing || resorting}
+					label={spPlaying ? t('player.pause') : t('player.play')}
+					onclick={spPlay}
+				/>
+			</div>
+			<ShuffleMenu
+				dynamic={dynamicOffered}
+				active={shuffleMode}
+				onpick={shufflePlay}
+				label={t('player.shuffle_play')}
+				disabled={!pl.items.length}
+				class={cn(SP_ICON, shuffling && 'text-[#1ed760] hover:text-[#3be477]')}
+			>
+				<ShuffleMark dynamic={shuffleMode === 'dynamic'} class="h-7 w-7" />
+				<!-- Spotify's dot under a toggle that is on. -->
+				{#if shuffling}
+					<span class="absolute -bottom-1.5 left-1/2 size-1 -translate-x-1/2 rounded-full bg-current"></span>
+				{/if}
+			</ShuffleMenu>
+			<!-- The menu's save, as Spotify's + / green check. On the account already and yours to
+			     undo, the check takes it out; one the account owns outright just shows it's in. -->
+			{#if savable}
+				<button
+					class={SP_ICON}
+					aria-label={savedHere ? t('library.remove_from_library') : t('library.save_to_library')}
+					title={savedHere ? t('library.remove_from_library') : t('library.save_to_library')}
+					onclick={saveToLibrary}
+				>
+					{@render spSaveMark(savedHere)}
+				</button>
+			{:else if inAccount && !isOnRepeat && !isLiked && !editable}
+				{#if ownedByUser(asItem())}
+					<span class={SP_ICON} title={t('library.in_library')}>{@render spSaveMark(true)}</span>
+				{:else}
+					<button
+						class={SP_ICON}
+						aria-label={t('library.remove_from_library')}
+						title={t('library.remove_from_library')}
+						onclick={unsaveFromLibrary}
+					>
+						{@render spSaveMark(true)}
+					</button>
+				{/if}
+			{/if}
+			{#if spotify && (pl.owned || isLocalList)}
+				<button
+					class={SP_ICON}
+					aria-label={t('import.update_tooltip')}
+					title={t('import.update_tooltip')}
+					disabled={updatingFromSpotify}
+					onclick={() => updateFromSpotify(id)}
+				>
+					<HugeiconsIcon icon={RefreshIcon} class="h-6 w-6 {updatingFromSpotify ? 'animate-spin' : ''}" />
+				</button>
+			{/if}
+			<button
+				class={SP_ICON}
+				aria-label={t('a11y.playlist_options')}
+				title={t('a11y.playlist_options')}
+				onclick={openMenu}
+			>
+				<HugeiconsIcon icon={MoreHorizontalIcon} class="h-7 w-7" />
+			</button>
+			<TrackSelectButton
+				{selection}
+				class="relative flex size-8 shrink-0 cursor-pointer items-center justify-center transition-[color,transform] duration-100 hover:text-white"
+			/>
+			<!-- The far end: the filter, then the order the rows are in, as Spotify keeps them. -->
+			<div class="ml-auto flex items-center gap-2">
+				{@render spFilter()}
+				<button
+					class="flex h-8 cursor-pointer items-center gap-1 px-1 text-sm text-[#b3b3b3] transition-[color,transform] duration-100 hover:text-white disabled:cursor-default disabled:opacity-50 disabled:"
+					onclick={openSort}
+					disabled={!pl.items.length}
+					aria-haspopup="menu"
+					aria-expanded={sortOpen}
+				>
+					{sort === 'default' ? t('sort.default') : t(`sort.${sort}`)}
+					<HugeiconsIcon icon={ArrowDown01Icon} class="h-4 w-4" />
+				</button>
+				<button
+					class={cn(SP_ICON, desc && 'text-white')}
+					aria-label={t('sort.direction', { dir: desc ? t('sort.descending') : t('sort.ascending') })}
+					title={t('sort.direction', { dir: desc ? t('sort.descending') : t('sort.ascending') })}
+					onclick={toggleDesc}
+					disabled={!pl.items.length}
+				>
+					<HugeiconsIcon icon={ArrowUpDownIcon} class="h-4 w-4" />
+				</button>
+				<button
+					class={SP_ICON}
+					aria-label={t('player.scroll_to_end')}
+					title={t('player.scroll_to_end')}
+					onclick={scrollToEnd}
+					disabled={scrollingToEnd || !pl.items.length}
+				>
+					<HugeiconsIcon icon={ArrowDownBigIcon} class="h-4 w-4 {scrollingToEnd ? 'animate-pulse' : ''}" />
+				</button>
+			</div>
+		</div>
+		<TrackSelectionBar
+			{selection}
+			from={pl.title}
+			onRemove={isLiked || editable ? removeSelected : undefined}
+		/>
+		<div class="px-6 transition-opacity {resorting ? 'opacity-50' : ''}" aria-busy={resorting}>
+			{@render trackList(pl)}
+		</div>
+	</SpEntityHeader>
+	<!-- The suggestions keep their own 16px inset, so this makes up Spotify's 24px. -->
+	<div class="px-2 pb-8">{@render suggestions(pl)}</div>
+{/snippet}
+
+{#snippet spSaveMark(saved: boolean)}
+	{#if saved}
+		<span class="flex size-7 items-center justify-center rounded-full bg-[#1ed760] text-black">
+			<HugeiconsIcon icon={Tick02Icon} strokeWidth={3} class="h-4 w-4" />
+		</span>
+	{:else}
+		<HugeiconsIcon icon={PlusSignCircleIcon} class="h-7 w-7" />
+	{/if}
+{/snippet}
+
+<!-- The header's filter as Spotify's search icon, opening into the box on a click and closing
+     again when it is left empty. Same `query` as TrackFilter, so the debounce and the walk follow. -->
+{#snippet spFilter()}
+	<div class="flex h-8 items-center rounded-[4px] {spSearchOpen || query ? 'w-56 bg-white/10' : 'w-8'}">
+		<button
+			class="flex size-8 shrink-0 cursor-pointer items-center justify-center text-[#b3b3b3] transition-[color,transform] duration-100 hover:text-white"
+			aria-label={t('common.search_this_playlist')}
+			title={t('common.search_this_playlist')}
+			onclick={() => (spSearchOpen = true)}
+		>
+			<HugeiconsIcon icon={Search01Icon} class="h-4 w-4" />
+		</button>
+		{#if spSearchOpen || query}
+			<input
+				bind:value={query}
+				placeholder={t('common.search_this_playlist')}
+				aria-label={t('common.search_this_playlist')}
+				class="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-[#b3b3b3]"
+				{@attach (el) => el.focus()}
+				onfocus={() => (searchOpened = true)}
+				onblur={() => !query && (spSearchOpen = false)}
+				onkeydown={(e) => {
+					if (e.key !== 'Escape') return;
+					query = '';
+					e.currentTarget.blur();
+				}}
+			/>
+			{#if query}
+				<button
+					class="flex size-8 shrink-0 cursor-pointer items-center justify-center text-[#b3b3b3] hover:text-white"
+					aria-label={t('a11y.clear_search')}
+					onclick={() => (query = '')}
+				>
+					<HugeiconsIcon icon={Cancel01Icon} class="h-4 w-4" />
+				</button>
+			{/if}
+		{/if}
+	</div>
+{/snippet}
+
 <!-- relative: the Now playing pill floats over the bottom of the scroller. -->
 <div class="relative flex h-full flex-col">
 	{#if loading}
@@ -1242,6 +1649,9 @@
 			{@attach sc.attach}
 			{@attach (node) => dragScroll(node, PLAYLIST_ROW_MIME)}
 		>
+			{#if spotifyMode.on}
+				{@render spotifyPage(pl)}
+			{:else}
 			<div class="relative flex min-h-[38vh] shrink-0 items-end gap-6 overflow-hidden p-6">
 				<!-- The backdrop and its fade share one layer (`art-wash` on the wrapper): see HomeHero. -->
 				<div class="art-wash pointer-events-none absolute inset-0 overflow-hidden">
@@ -1423,103 +1833,9 @@
 				class="p-4 transition-opacity {resorting ? 'opacity-50' : ''}"
 				aria-busy={resorting}
 			>
-				{#if shown.length}
-					<!-- Its width decides which columns fit (`fitColumns`). -->
-					<div bind:clientWidth={listPx}>
-						<TrackColumns available={availCols} columns={cols} selecting={selection.active} />
-						<!-- The padding stands in for the rows outside the window, so the scrollbar is the
-						     length of the whole playlist even though only ~30 rows exist.
-						     data-rows: what the scroller measures row 0's position from. -->
-						<div data-rows style="padding-top:{win.padTop}px;padding-bottom:{win.padBottom}px">
-							{#each shown.slice(win.start, win.end) as item, i (JSON.stringify([item.video_id, win.start + i]))}
-								{@const n = win.start + i}
-								<!-- data-row: what the scroller measures a row's real height from. -->
-								<div
-									role="listitem"
-									class="relative {canReorder ? 'select-none' : ''} {dragFrom === n ? 'opacity-40' : ''}"
-									draggable={canReorder && !moving && !!item.set_video_id}
-									ondragstart={(e) => onDragStart(e, n)}
-									ondragover={(e) => onDragOver(e, n)}
-									ondrop={onDrop}
-									data-row
-								>
-									{#if dropAt === n}
-										<div
-											class="pointer-events-none absolute inset-x-2 top-0 z-10 h-0.5 rounded-full bg-primary"
-										></div>
-									{:else if dropAt === n + 1 && n === shown.length - 1}
-										<div
-											class="pointer-events-none absolute inset-x-2 bottom-0 z-10 h-0.5 rounded-full bg-primary"
-										></div>
-									{/if}
-									<TrackRow
-										song={item}
-										{selection}
-										selectionKey={selection.visibleKeys[n]}
-										index={n}
-										columns={cols}
-										active={item.video_id === nowId}
-										onplay={() => playAll(n)}
-										onAdd={() => openAddToPlaylist(item)}
-										onRemove={isLiked || item.set_video_id
-											? () => removeTrack(item)
-											: undefined}
-									/>
-								</div>
-							{/each}
-						</div>
-					</div>
-				{:else if filtering}
-					<p class="p-4 text-sm text-muted-foreground">
-						{t('library.no_tracks_match_loading', {
-							query: applied.trim(),
-							loading: pl.continuation && !moreError ? t('library.still_loading') : ''
-						})}
-					</p>
-				{:else}
-					<p class="p-4 text-sm text-muted-foreground">{t('library.empty_playlist')}</p>
-					<!-- One of yours, so say how to fill it: the add lives on every song's menu, which is
-					     nowhere near this page. -->
-					{#if editable}
-						<div class="flex flex-wrap items-center gap-3 px-4">
-							<p class="text-sm text-muted-foreground">{t('library.empty_playlist_hint')}</p>
-							<Button variant="outline" size="sm" class="gap-2" href="/search">
-								<HugeiconsIcon icon={Search01Icon} class="h-4 w-4" /> {t('nav.search')}
-							</Button>
-						</div>
-					{/if}
-				{/if}
-				{#if pl.continuation}
-					{#if moreError}
-						<div class="p-3 text-center">
-							<Button variant="outline" size="sm" onclick={() => loadMore()} disabled={loadingMore}>
-								{loadingMore ? t('common.loading') : t('common.try_again')}
-							</Button>
-						</div>
-					{:else}
-						<div aria-busy={loadingMore}>
-							{#if loadingMore}
-								<div class="flex justify-center py-6"><LimusicLoader class="size-10" /></div>
-							{/if}
-						</div>
-					{/if}
-				{/if}
+				{@render trackList(pl)}
 			</div>
-			<!-- After the last row, so only once every page is in (`inline`; the corner dock reaches it
-			     before then), and not under a filter's matches, which it would read as part of. Kept
-			     mounted under a filter all the same, so clearing one doesn't fetch a fresh batch. Outside
-			     the list's wrapper so a re-sort doesn't dim it. Every playlist of yours on YouTube: one
-			     with no shelf of its own gets its radio's. -->
-			{#if editable && !isLocalList}
-				{#key id}
-					<PlaylistSuggestions
-						playlistId={id}
-						token={pl.suggestions}
-						current={() => pl?.items ?? []}
-						onadd={addSuggestion}
-						inline={!pl.continuation && !filtering}
-					/>
-				{/key}
+			{@render suggestions(pl)}
 			{/if}
 		</div>
 		<!-- Not while selecting: the selection bar sits in the same spot. -->

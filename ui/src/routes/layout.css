@@ -7,6 +7,7 @@
 @import "@fontsource-variable/outfit";
 @import "@fontsource-variable/dm-sans";
 @import "@fontsource-variable/google-sans";
+@import "@fontsource-variable/figtree";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -991,6 +992,408 @@
 	border-radius: 0.875rem;
 }
 
+
+/* --- Spotify ---
+   Spotify's desktop and web player, measured off open.spotify.com: a black floor with the library,
+   the page and the side panels floating on it as #121212 panels, rounded 8px, 8px apart. Green
+   only marks what is on (the play buttons, a playing track, a toggle that is set); everything
+   else is white on black and #b3b3b3 for secondary text, with hovers at 10% white. Their own
+   typeface is licensed, so Figtree stands in: the closest free geometric sans to it.
+   Like AMOLED it stays dark in light mode: the look is the dark one, and a light copy would be a
+   second palette that Spotify itself doesn't have. --accent is white so the app's many
+   `bg-accent/10` hovers come out as Spotify's 10% white; the few places that fill with it solid
+   are overridden near the end of this block. */
+.theme-spotify {
+	--spotify-floor: #000;
+	--spotify-panel: #121212;
+	--spotify-gutter: 8px;
+	--background: #121212;
+	--foreground: #ffffff;
+	--card: #181818;
+	--card-foreground: #ffffff;
+	--popover: #282828;
+	--popover-foreground: #ffffff;
+	--primary: #1ed760;
+	--primary-foreground: #000000;
+	--secondary: #1f1f1f;
+	--secondary-foreground: #ffffff;
+	--muted: #2a2a2a;
+	--muted-foreground: #b3b3b3;
+	--accent: #ffffff;
+	--accent-foreground: #000000;
+	--destructive: #f3727f;
+	--border: rgb(255 255 255 / 0.1);
+	--input: rgb(255 255 255 / 0.1);
+	--ring: #ffffff;
+	--chart-1: #1ed760;
+	--chart-2: #1db954;
+	--chart-3: #169c46;
+	--chart-4: #117a37;
+	--chart-5: #0d5c29;
+	--sidebar: #121212;
+	--sidebar-foreground: #ffffff;
+	--sidebar-primary: #1ed760;
+	--sidebar-primary-foreground: #000000;
+	--sidebar-accent: #1f1f1f;
+	--sidebar-accent-foreground: #ffffff;
+	--sidebar-border: rgb(255 255 255 / 0.1);
+	--sidebar-ring: #ffffff;
+	--radius: 0.5rem;
+	/* Spotify's own faces when this computer has them installed (they are licensed, so the app
+	   can't ship them), Figtree, the nearest free face, when it doesn't. Titles use Spotify's
+	   title cut. A face loaded from a file in Settings > Appearance overrides both, as anywhere. */
+	--font-sans: 'SpotifyMixUI', 'CircularSp', 'Circular Std', 'Circular', 'Figtree Variable', ui-sans-serif, system-ui, sans-serif;
+	--font-heading: 'SpotifyMixUITitle', 'SpotifyMixUI', 'CircularSp', 'Circular Std', 'Circular', 'Figtree Variable', ui-sans-serif, system-ui, sans-serif;
+	--font-serif: ui-serif, Georgia, serif;
+	--font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	--shadow-2xs: 0 1px 2px rgb(0 0 0 / 0.3);
+	--shadow-xs: 0 2px 4px rgb(0 0 0 / 0.3);
+	--shadow-sm: 0 2px 4px rgb(0 0 0 / 0.3);
+	--shadow-md: 0 4px 12px rgb(0 0 0 / 0.4);
+	--shadow-lg: 0 8px 24px rgb(0 0 0 / 0.5);
+	--shadow-xl: 0 16px 24px rgb(0 0 0 / 0.3), 0 6px 8px rgb(0 0 0 / 0.2);
+	--shadow-2xl: 0 16px 48px rgb(0 0 0 / 0.6);
+}
+
+/* The floor, and the bar across the top of it. The bar is 48px here, not 36: the home button and
+   the search pill (Titlebar.svelte) need the room. */
+.theme-spotify [data-app-shell]:not([data-video-hole]) {
+	background: var(--spotify-floor);
+}
+.theme-spotify header[data-tauri-drag-region] {
+	height: 3rem;
+	background: var(--spotify-floor);
+	border-bottom-color: transparent;
+}
+/* The two layers that start under the titlebar by its height (dialog-overlay's stacked backdrop,
+   the recap). */
+.theme-spotify [data-slot='dialog-overlay'].top-9,
+.theme-spotify .recap.top-9 {
+	top: 3rem;
+}
+
+/* Panels: Your Library (SpLibrary), the page, and the right panel (SpRightPanel), each panel
+   sizing itself and carrying its own gutter. A margin, not padding, on the row:
+   the overlays below are positioned against it, and a margin moves the edge they measure from. */
+.theme-spotify [data-app-body] {
+	margin-inline: var(--spotify-gutter);
+}
+/* With nothing playing there is no player bar under the panels to stand them off the edge. */
+.theme-spotify [data-app-body]:last-child {
+	margin-bottom: var(--spotify-gutter);
+}
+.theme-spotify [data-app-main] {
+	border-radius: 8px;
+	background: var(--spotify-panel);
+	/* Its own stacking context: a page's sticky bars and headers (z-30 and under) stay inside it,
+	   under the views laid over the page (lyrics, the player view, the expanded library). */
+	isolation: isolate;
+}
+
+/* The views that cover the page (the full player view, the lyrics) sit in its panel: from Your
+   Library's edge to the right panel's, or to the window's while that panel is closed. The widths
+   come from the Spotify state (+layout.svelte); each panel carries its gutter as a margin. */
+.theme-spotify :is([data-np-view], [data-sp-overlay]) {
+	left: calc(var(--sp-lib-w, 72px) + var(--spotify-gutter));
+	right: 0;
+	bottom: 0;
+	border-radius: 8px;
+}
+.theme-spotify :is([data-np-view]:not([data-panels='0']), [data-sp-overlay][data-beside]) {
+	right: calc(var(--sp-panel-w, 280px) + var(--spotify-gutter));
+}
+/* Your Library expanded (its ↗): over the library and the page, up to the right panel. */
+.theme-spotify [data-sp-expanded] {
+	right: 0;
+}
+.theme-spotify [data-sp-expanded][data-beside] {
+	right: calc(var(--sp-panel-w, 280px) + var(--spotify-gutter));
+}
+
+/* Player bar: on the floor, not a panel. */
+.theme-spotify [data-player-bar] {
+	min-height: 72px;
+	padding: 8px 16px;
+	border-top: 0;
+	background: var(--spotify-floor);
+}
+.theme-spotify [data-player-bar] [data-player-art] {
+	width: 3.5rem;
+	height: 3.5rem;
+	border-radius: 4px;
+}
+.theme-spotify [data-player-bar] [data-play-button] {
+	width: 2rem;
+	height: 2rem;
+	margin-inline: 0.5rem;
+	background: #ffffff;
+	color: #000000;
+	transition: background-color 150ms cubic-bezier(0.3, 0, 0, 1);
+}
+.theme-spotify [data-player-bar] [data-play-button]:hover {
+	background: #e6e6e6;
+}
+.theme-spotify [data-player-bar] [data-play-button] svg {
+	width: 1rem;
+	height: 1rem;
+}
+.theme-spotify [data-player-bar] [data-slot='button']:not([data-play-button]) {
+	position: relative;
+	background: transparent;
+	color: var(--muted-foreground);
+}
+.theme-spotify [data-player-bar] [data-slot='button']:not([data-play-button]):hover,
+.theme-spotify [data-player-bar] [data-slot='button']:not([data-play-button]):hover svg:not(.text-primary) {
+	color: var(--foreground);
+}
+/* A toggle that is on (shuffle, repeat, an open panel) is green with a dot under it. */
+.theme-spotify [data-player-bar] [data-slot='button']:is([aria-pressed='true'], [data-variant='secondary']),
+.theme-spotify [data-player-bar] [data-slot='button'][data-variant='secondary'] svg {
+	color: var(--primary);
+}
+.theme-spotify [data-player-bar] [data-slot='button']:is([aria-pressed='true'], [data-variant='secondary'])::after {
+	content: '';
+	position: absolute;
+	bottom: 0;
+	left: 50%;
+	width: 4px;
+	height: 4px;
+	border-radius: 50%;
+	background: var(--primary);
+	transform: translateX(-50%);
+}
+
+/* Seek and volume: a 4px bar, white on 30% white, that goes green with its thumb out on hover. */
+.theme-spotify input[type='range'].range::-webkit-slider-runnable-track {
+	height: 4px;
+	border-radius: 2px;
+	background: linear-gradient(to right, #ffffff var(--pct, 0%), rgb(255 255 255 / 0.3) var(--pct, 0%));
+}
+.theme-spotify input[type='range'].range:is(:hover, :focus-visible)::-webkit-slider-runnable-track {
+	background: linear-gradient(to right, var(--primary) var(--pct, 0%), rgb(255 255 255 / 0.3) var(--pct, 0%));
+}
+.theme-spotify input[type='range'].range::-webkit-slider-thumb {
+	background: #ffffff;
+	box-shadow: 0 2px 4px rgb(0 0 0 / 0.5);
+}
+
+/* Cards: no box until hovered, then a faint one. The cover keeps no resting shadow, for the reason
+   in MediaCard.svelte. */
+.theme-spotify [data-media-card] {
+	border-radius: 6px;
+}
+.theme-spotify [data-media-card]:not([data-compact]) {
+	padding: 12px;
+}
+.theme-spotify [data-media-card]:hover {
+	background: rgb(255 255 255 / 0.07);
+}
+.theme-spotify [data-media-card] .aspect-square:not(.rounded-full) {
+	border-radius: 6px;
+}
+.theme-spotify [data-media-card]:not([data-compact]) [data-card-play] {
+	right: 8px;
+	bottom: 8px;
+	width: 3rem;
+	height: 3rem;
+	box-shadow: 0 8px 8px rgb(0 0 0 / 0.3);
+}
+.theme-spotify [data-media-card]:not([data-compact]) [data-card-play] svg {
+	width: 1.25rem;
+	height: 1.25rem;
+}
+.theme-spotify [data-card-play]:hover {
+	background: #3be477;
+}
+
+/* Track rows. Every row: 4px corners, 10% white on hover, nothing behind the playing one (its green
+   title says it), 30% white behind a selected one. A numbered row is a row of Spotify's track
+   table: 56px, 16px gutters, a 16px title over 14px grey artists, and everything in it turning
+   white under the pointer. Its header (TrackColumns) takes the same gutters, 14px grey labels over
+   a hairline, and sticks under the page's scrolled bar (SpStickyBar) rather than the top. */
+.theme-spotify [data-track-row] {
+	border-radius: 4px;
+}
+.theme-spotify [data-track-row][data-active]:not(:hover) {
+	background: transparent;
+}
+.theme-spotify [data-track-row][data-selected='true'],
+.theme-spotify [data-track-row][data-active][data-selected='true'] {
+	background: rgb(255 255 255 / 0.3);
+}
+.theme-spotify [data-track-row][data-indexed] {
+	min-height: 3.5rem;
+	padding: 0 1rem;
+	gap: 1rem;
+}
+/* The right panel's queue is too narrow for the table's gutters. */
+.theme-spotify [data-sp-panel] [data-track-row][data-indexed] {
+	padding: 0 0.5rem;
+	gap: 0.75rem;
+}
+.theme-spotify [data-track-row] [data-tr-title] {
+	font-size: 1rem;
+	font-weight: 400;
+}
+.theme-spotify [data-track-row] [data-tr-title]:not(.text-primary) {
+	color: #ffffff;
+}
+.theme-spotify [data-track-row] :is([data-tr-sub], [data-tr-cell]) {
+	font-size: 0.875rem;
+	color: var(--muted-foreground);
+}
+.theme-spotify [data-track-row][data-indexed] [data-tr-index] {
+	width: 1rem;
+	font-size: 1rem;
+}
+.theme-spotify [data-track-row]:hover :is([data-tr-sub], [data-tr-cell], [data-tr-index]:not(.text-primary)) {
+	color: #ffffff;
+}
+.theme-spotify [data-track-row] [data-tr-art] {
+	border-radius: 4px;
+}
+.theme-spotify [data-track-cols] {
+	top: 4rem;
+	height: 2.25rem;
+	margin-bottom: 1rem;
+	padding: 0 1rem;
+	gap: 1rem;
+	border-bottom-color: rgb(255 255 255 / 0.1);
+	/* On the page's colour while it sits in place; a panel behind it only once it sticks under the
+	   scrolled bar, as Spotify's (TrackColumns sets data-stuck). */
+	background: transparent;
+	font-size: 0.875rem;
+	font-weight: 400;
+	color: var(--muted-foreground);
+}
+.theme-spotify [data-track-cols][data-stuck] {
+	background: #1a1a1a;
+	box-shadow: 0 6px 12px -6px rgb(0 0 0 / 0.6);
+}
+.theme-spotify [data-track-cols] > div:first-of-type > span:first-child {
+	width: 1rem;
+}
+
+/* A clicked row is a selected row in Spotify: it takes focus (TrackRow), and focus is the
+   highlight, until a click lands somewhere else. */
+.theme-spotify [data-track-row]:focus {
+	background: rgb(255 255 255 / 0.3);
+	outline: none;
+}
+.theme-spotify [data-track-row]:focus-visible {
+	outline: 2px solid #ffffff;
+	outline-offset: -2px;
+}
+
+/* The player bar's right end in Spotify's order: the panel buttons, then volume, full screen last. */
+.theme-spotify [data-player-bar] [data-pb-cluster] {
+	order: 1;
+}
+.theme-spotify [data-player-bar] [data-pb-volume] {
+	order: 2;
+}
+.theme-spotify [data-player-bar] [data-pb-mini] {
+	order: 3;
+}
+.theme-spotify [data-player-bar] [data-pb-full] {
+	order: 4;
+}
+.theme-spotify [data-player-bar] [data-slot='button'] {
+	transition:
+		color 0.15s cubic-bezier(0.3, 0, 0, 1),
+		transform 0.15s cubic-bezier(0.3, 0, 0, 1);
+}
+
+/* Context menus (TrackMenu, PlaylistMenu): Spotify's #282828 sheet, 4px corners, 40px items. */
+.theme-spotify div[data-menu] {
+	min-width: 12.5rem;
+	border: 0;
+	border-radius: 4px;
+	padding: 4px;
+	background: #282828;
+	box-shadow:
+		0 16px 24px rgb(0 0 0 / 0.3),
+		0 6px 8px rgb(0 0 0 / 0.2);
+}
+.theme-spotify div[data-menu] :is(button, a):not([data-slot='switch']) {
+	min-height: 2.5rem;
+	gap: 0.75rem;
+	border-radius: 2px;
+	padding-inline: 0.75rem 0.5rem;
+	font-size: 0.875rem;
+	color: rgb(255 255 255 / 0.9);
+}
+.theme-spotify div[data-menu] :is(button, a):not([data-slot='switch']):hover {
+	background: #3e3e3e;
+	color: #ffffff;
+}
+.theme-spotify div[data-menu] :is(.border-t, .h-px, hr) {
+	border-color: rgb(255 255 255 / 0.1);
+}
+
+/* Titles: heavy and tight, as Spotify sets them. */
+.theme-spotify main h1 {
+	font-weight: 800;
+	letter-spacing: -0.04em;
+}
+.theme-spotify main h2 {
+	font-weight: 700;
+	letter-spacing: -0.01em;
+}
+
+/* Pill buttons; outline ones in Spotify's grey rim that whitens on hover. */
+.theme-spotify [data-slot='button'] {
+	border-radius: 9999px;
+	font-weight: 700;
+}
+.theme-spotify [data-slot='button'][data-variant='outline'] {
+	border-color: #7c7c7c;
+	background: transparent;
+}
+.theme-spotify [data-slot='button'][data-variant='outline']:hover {
+	border-color: #ffffff;
+}
+.theme-spotify [data-slot='button'][data-variant='default']:hover {
+	background: #3be477;
+}
+.theme-spotify [data-slot='input'],
+.theme-spotify [data-slot='select-trigger'] {
+	border-color: transparent;
+	background: var(--secondary);
+}
+.theme-spotify [data-slot='input']:hover {
+	background: var(--muted);
+}
+.theme-spotify [data-slot='input']:focus-visible {
+	border-color: #ffffff;
+}
+
+/* Menus: #282828, 4px corners, 10% white under the pointer. --accent is white (see the top of
+   this block), so the items that fill with it solid get Spotify's highlight instead, and the text
+   they would turn black stays white. */
+.theme-spotify [data-slot='popover-content'],
+.theme-spotify [data-slot='select-content'] {
+	border: 0;
+	border-radius: 4px;
+	background: var(--popover);
+	box-shadow: var(--shadow-xl);
+}
+.theme-spotify [data-slot='select-item']:is(:focus, [data-highlighted]),
+.theme-spotify [data-slot='command-item'][aria-selected='true'] {
+	background: rgb(255 255 255 / 0.1);
+	color: var(--foreground);
+}
+.theme-spotify [data-slot='select-item']:is(:focus, [data-highlighted]) *,
+.theme-spotify [data-slot='command-item'][aria-selected='true'] * {
+	color: inherit;
+}
+/* SearchSuggest's picked and hovered rows, the two heavier washes of --accent. */
+.theme-spotify .bg-accent\/60 {
+	background-color: rgb(255 255 255 / 0.14);
+}
+.theme-spotify .hover\:bg-accent\/40:hover {
+	background-color: rgb(255 255 255 / 0.1);
+}
 
 /* The blurred cover behind a hero (HomeHero, NowPlaying, the album and library headers), on its
    own compositing layer. Put it on the element that holds the blurred image *and* the gradient

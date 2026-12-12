@@ -77,6 +77,26 @@
 	let open = $state(false);
 	let anchor = $state(NO_ANCHOR);
 
+	// Whether the header has stuck to the top of its scroller, for a theme that only gives it a
+	// background then (Spotify's sits on the page's colour until it sticks). It is stuck once it no
+	// longer fits whole inside the scroller shrunk by its own sticky offset.
+	let header = $state<HTMLElement | null>(null);
+	let stuck = $state(false);
+	$effect(() => {
+		const el = header;
+		if (!el) return;
+		let root: HTMLElement | null = el.parentElement;
+		while (root && !/(auto|scroll)/.test(getComputedStyle(root).overflowY)) root = root.parentElement;
+		const top = parseFloat(getComputedStyle(el).top) || 0;
+		const io = new IntersectionObserver(([e]) => (stuck = e.intersectionRatio < 1 && e.boundingClientRect.top <= (e.rootBounds?.top ?? 0) + top + 1), {
+			root,
+			rootMargin: `${-(top + 1)}px 0px 0px 0px`,
+			threshold: [1]
+		});
+		io.observe(el);
+		return () => io.disconnect();
+	});
+
 	// Your plays reads the history when it comes on and when a track list opens with it on. A
 	// boolean, not `columns`: that array is new with every page of a long playlist that lands.
 	const mine = $derived(columns.includes('mine'));
@@ -88,6 +108,9 @@
 <svelte:window onkeydown={(e) => open && e.key === 'Escape' && (open = false)} />
 
 <div
+	bind:this={header}
+	data-track-cols
+	data-stuck={stuck ? '' : undefined}
 	class="sticky top-0 z-10 flex items-center gap-3 border-b bg-background px-2 py-1.5 text-xs font-medium text-muted-foreground"
 >
 	{#if selecting}

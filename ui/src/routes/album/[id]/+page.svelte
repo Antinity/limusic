@@ -14,7 +14,18 @@
         Share08Icon,
         BookmarkAdd02Icon,
         BookmarkCheck02Icon,
+        MoreHorizontalIcon,
+        PlusSignCircleIcon,
+        Tick02Icon,
+        Search01Icon,
+        Cancel01Icon,
     } from "@hugeicons/core-free-icons";
+    import { spotifyMode } from "$lib/spotify.svelte";
+    import SpEntityHeader from "$lib/components/spotify/SpEntityHeader.svelte";
+    import SpStickyBar from "$lib/components/spotify/SpStickyBar.svelte";
+    import SpPlayButton from "$lib/components/spotify/SpPlayButton.svelte";
+    import SpShelf from "$lib/components/spotify/SpShelf.svelte";
+    import { cn } from "$lib/utils";
     import TrackRow from "$lib/components/TrackRow.svelte";
     import TrackColumns, { chosen } from "$lib/components/TrackColumns.svelte";
     import { availableColumns, fitColumns } from "$lib/trackcolumns";
@@ -32,7 +43,7 @@
     import ShuffleMenu from "$lib/components/ShuffleMenu.svelte";
     import ExplicitIcon from "$lib/components/ExplicitIcon.svelte";
     import * as api from "$lib/api";
-    import type { AlbumPage, BrowseItem } from "$lib/api";
+    import type { AlbumPage, BrowseItem, SongItem } from "$lib/api";
     import {
         addPick,
         openShare,
@@ -42,6 +53,7 @@
         playback,
         openAddManyToPlaylist,
         playFrom,
+        playingFrom,
         shuffleFrom,
         shuffleModeFor,
         startRadio,
@@ -95,6 +107,7 @@
         error = null;
         expanded = false;
         query = "";
+        spSearchOpen = false;
         try {
             const fresh = await api.getAlbum(aid);
             if (aid !== id) return; // superseded by navigation — drop the stale response
@@ -233,13 +246,373 @@
         if (s.moreParams) q.set("params", s.moreParams);
         goto(`/list?${q.toString()}`);
     }
+
+    // --- Spotify mode ----------------------------------------------------------------------------
+    // The header's colour (read off the cover), which the scrolled bar paints with too, and the big
+    // play button's wrapper, which that bar watches to know when to show.
+    let spColor = $state<string | null>(null);
+    let spPlayEl = $state<HTMLElement | null>(null);
+    // The filter as Spotify draws it: a search icon that opens into the box.
+    let spSearchOpen = $state(false);
+    // The big button pauses and resumes while this album is what the queue plays, as Spotify's
+    // does; otherwise it plays the album from the top, the same as Play.
+    const spPlaying = $derived(playingFrom(album?.playlistId) && !playback.paused);
+    function spPlay() {
+        if (playingFrom(album?.playlistId)) api.togglePause().catch((e) => toast.error(String(e)));
+        else playAll(null);
+    }
+    const SP_ICON =
+        "relative flex size-8 shrink-0 cursor-pointer items-center justify-center text-[#b3b3b3] transition-[color,transform] duration-100 hover:text-white disabled:cursor-default disabled:opacity-50 disabled:";
+    // "Album • 2026": the kind YouTube gives the release (Album, Single, EP) and its year.
+    const spKind = $derived(album?.subtitle?.split("\u2022")[0].trim() || t("common.album_singular"));
+    const spYear = $derived(album?.items.find((s) => s.year)?.year);
+    // Spotify's "18 songs, 1 hr 8 min", from the rows. With a page still to come, or a row with no
+    // length, YouTube's own "18 songs • 1 hour, 8 minutes" stands in.
+    const spSummary = $derived.by(() => {
+        if (!album?.items.length || album.continuation) return album?.secondSubtitle;
+        const n = album.items.length;
+        const songs = n === 1 ? t("library.songs_count_one") : t("library.songs_count", { count: n });
+        const total = totalSeconds(album.items);
+        return total === undefined
+            ? (album.secondSubtitle ?? songs)
+            : t("spotify.playlist.songs_length", { songs, length: lengthText(total) });
+    });
+
+    /** The rows' summed length in seconds, or undefined when any row has none to read ("4:05"). */
+    function totalSeconds(rows: SongItem[]): number | undefined {
+        let total = 0;
+        for (const row of rows) {
+            const parts = row.duration?.trim() ? row.duration.split(":").map(Number) : [NaN];
+            if (parts.some((n) => !Number.isFinite(n))) return undefined;
+            total += parts.reduce((s, n) => s * 60 + n, 0);
+        }
+        return total;
+    }
+
+    /** "1 hr 8 min", or "7 min 12 sec" under the hour, as Spotify writes an album's length. */
+    function lengthText(total: number): string {
+        const h = Math.floor(total / 3600);
+        const m = Math.floor((total % 3600) / 60);
+        return h
+            ? t("spotify.playlist.length_hr_min", { hours: h, minutes: m })
+            : t("spotify.playlist.length_min_sec", { minutes: m, seconds: Math.round(total % 60) });
+    }
 </script>
+
+<!-- The ⋯ menu and the track list, shared by both layouts. -->
+{#snippet albumMenu(album: AlbumPage)}
+    {#if menuOpen}
+        <!-- Moved to <body>: the header clips its overflow, and a menu opened from the
+             bottom of it would be cut off. -->
+        <button
+            class="fixed inset-0 z-40 cursor-default"
+            onclick={() => (menuOpen = false)}
+            oncontextmenu={(e) => {
+                e.preventDefault();
+                menuOpen = false;
+            }}
+            aria-label={t("a11y.close_menu")}
+            {@attach toBody}
+        ></button>
+        <div
+            class="fixed z-50 min-w-48 animate-in rounded-lg border bg-popover p-1 text-popover-foreground shadow-xl duration-150 fade-in-0 zoom-in-95"
+            style={anchor.style}
+            {@attach toBody}
+            {@attach fitMenu(anchor)}
+        >
+            <button
+                class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
+                onclick={() => queue(true)}
+            >
+                <HugeiconsIcon
+                    icon={ArrowUpNarrowWideIcon}
+                    class="h-4 w-4"
+                /> {t("player.play_next")}
+            </button>
+            <button
+                class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
+                onclick={() => queue(false)}
+            >
+                <HugeiconsIcon
+                    icon={ArrowDownWideNarrowIcon}
+                    class="h-4 w-4"
+                /> {t("player.add_to_queue")}
+            </button>
+            <!-- The album's audio playlist is what a radio seeds from; an album page
+                 without one (rare) has nothing to ask YouTube for. -->
+            {#if !isLocal && album.playlistId}
+                <button
+                    class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
+                    onclick={radio}
+                >
+                    <HugeiconsIcon
+                        icon={Radio02Icon}
+                        class="h-4 w-4"
+                    /> {t("player.start_radio")}
+                </button>
+            {/if}
+            <!-- A local album too: files can go in a playlist on this machine. -->
+            <button
+                class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
+                onclick={saveToPlaylist}
+            >
+                <HugeiconsIcon
+                    icon={PlayListAddIcon}
+                    class="h-4 w-4"
+                /> {t("player.save_to_playlist")}
+            </button>
+            <button
+                class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
+                onclick={() => {
+                    menuOpen = false;
+                    addPick(asItem());
+                }}
+            >
+                <HugeiconsIcon
+                    icon={DashboardSquare02Icon}
+                    class="h-4 w-4"
+                /> {t("home.add_shortcut")}
+            </button>
+            {#if !isLocal}
+                <button
+                    class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
+                    onclick={() => {
+                        menuOpen = false;
+                        openShare(asItem());
+                    }}
+                >
+                    <HugeiconsIcon
+                        icon={Share08Icon}
+                        class="h-4 w-4"
+                    /> {t("player.share")}
+                </button>
+            {/if}
+        </div>
+    {/if}
+{/snippet}
+
+{#snippet tracks(album: AlbumPage)}
+    <TrackSelectionBar {selection} from={album.title} />
+    {#if shown.length}
+        <!-- Its width decides which columns fit (`fitColumns`). -->
+        <div bind:clientWidth={listPx}>
+            <TrackColumns available={availCols} columns={cols} selecting={selection.active} />
+            {#each shown as item, i (JSON.stringify([item.video_id, i]))}
+                <TrackRow
+                    song={item}
+                    {selection}
+                    selectionKey={selection.visibleKeys[i]}
+                    index={i}
+                    hideThumb
+                    columns={cols}
+                    active={item.video_id === nowId}
+                    onplay={() => playAll(i)}
+                    onAdd={() => openAddManyToPlaylist([item])}
+                />
+            {/each}
+        </div>
+    {:else}
+        <p class="p-4 text-sm text-muted-foreground">
+            {query.trim()
+                ? t("library.no_matching_tracks", { query: query.trim() })
+                : t("library.empty_album")}
+        </p>
+    {/if}
+{/snippet}
+
+<!-- Spotify mode: the coloured header, an action bar of round icon buttons on its fading tail, the
+     same numbered list, then the release line and the shelves around the album as Spotify's. -->
+{#snippet spotifyAlbum(album: AlbumPage)}
+    <div class="content-in pb-8">
+        <SpStickyBar
+            title={album.title ?? t("common.album_singular")}
+            color={spColor}
+            sentinel={spPlayEl}
+            playing={spPlaying}
+            playLabel={spPlaying ? t("player.pause") : t("player.play")}
+            onplay={spPlay}
+        />
+        <SpEntityHeader
+            variant="cover"
+            label={spKind}
+            title={album.title ?? t("common.album_singular")}
+            image={album.thumbnail}
+            bind:color={spColor}
+        >
+            {#snippet meta()}
+                {#if album.description}
+                    <div class="mb-2 max-w-3xl">
+                        <p class="text-sm text-white/70 {expanded ? '' : 'line-clamp-2'}">
+                            {album.description}
+                        </p>
+                        <button
+                            class="cursor-pointer text-sm font-bold text-white hover:underline"
+                            onclick={() => (expanded = !expanded)}
+                        >
+                            {expanded ? t("common.less") : t("common.more")}
+                        </button>
+                    </div>
+                {/if}
+                <div class="flex flex-wrap items-center gap-1">
+                    {#if album.explicit}
+                        <ExplicitIcon class="h-4 w-4 shrink-0" />
+                    {/if}
+                    {#if album.artist}
+                        <span class="flex min-w-0 items-center gap-1.5 font-bold text-white">
+                            {#if album.artistThumbnail}
+                                <img
+                                    src={album.artistThumbnail}
+                                    alt=""
+                                    class="size-6 shrink-0 rounded-full object-cover"
+                                />
+                            {/if}
+                            <ArtistLine runs={album.artistRuns} text={album.artist} />
+                        </span>
+                    {/if}
+                    {#if spYear}
+                        {#if album.artist}<span aria-hidden="true">•</span>{/if}
+                        <span>{spYear}</span>
+                    {/if}
+                    {#if spSummary}
+                        {#if album.artist || spYear}<span aria-hidden="true">•</span>{/if}
+                        <span>{spSummary}</span>
+                    {/if}
+                </div>
+            {/snippet}
+
+            <div class="flex flex-wrap items-center gap-x-6 gap-y-3 p-6">
+                <div bind:this={spPlayEl}>
+                    <SpPlayButton
+                        size="lg"
+                        playing={spPlaying}
+                        label={spPlaying ? t("player.pause") : t("player.play")}
+                        onclick={spPlay}
+                    />
+                </div>
+                <ShuffleMenu
+                    dynamic={dynamicOffered}
+                    active={shuffleMode}
+                    onpick={shuffle}
+                    label={t("common.shuffle")}
+                    disabled={!album.items.length}
+                    class={cn(SP_ICON, shuffleMode && shuffleMode !== "off" && "text-[#1ed760] hover:text-[#3be477]")}
+                >
+                    <ShuffleMark dynamic={shuffleMode === "dynamic"} class="h-7 w-7" />
+                    <!-- Spotify's dot under a toggle that is on. -->
+                    {#if shuffleMode && shuffleMode !== "off"}
+                        <span class="absolute -bottom-1.5 left-1/2 size-1 -translate-x-1/2 rounded-full bg-current"></span>
+                    {/if}
+                </ShuffleMenu>
+                <!-- Local albums are already in the Local tab; everything else is savable, signed
+                     in or not. -->
+                {#if !isLocal}
+                    <button
+                        class={SP_ICON}
+                        aria-label={inLibrary ? t("library.remove_from_library") : t("library.save_to_library")}
+                        title={inLibrary ? t("library.remove_from_library") : t("library.save_to_library")}
+                        onclick={toggleLibrary}
+                        disabled={savingLibrary}
+                    >
+                        {#if inLibrary}
+                            <span class="flex size-7 items-center justify-center rounded-full bg-[#1ed760] text-black">
+                                <HugeiconsIcon icon={Tick02Icon} strokeWidth={3} class="h-4 w-4" />
+                            </span>
+                        {:else}
+                            <HugeiconsIcon icon={PlusSignCircleIcon} class="h-7 w-7" />
+                        {/if}
+                    </button>
+                {/if}
+                <button
+                    class={SP_ICON}
+                    onclick={openMenu}
+                    aria-label={t("a11y.more_options")}
+                    title={t("a11y.more_options")}
+                >
+                    <HugeiconsIcon icon={MoreHorizontalIcon} class="h-7 w-7" />
+                </button>
+                <TrackSelectButton
+                    {selection}
+                    class="relative flex size-8 shrink-0 cursor-pointer items-center justify-center transition-[color,transform] duration-100 hover:text-white"
+                />
+                <div class="ml-auto flex items-center">
+                    {@render spFilter()}
+                </div>
+            </div>
+            <div class="px-6">
+                {@render tracks(album)}
+            </div>
+        </SpEntityHeader>
+        {@render albumMenu(album)}
+
+        <!-- The release line under the list, where Spotify puts the date and the label. -->
+        {#if spYear || album.secondSubtitle}
+            <div class="flex flex-col gap-1 px-6 pt-8 text-[#b3b3b3]">
+                {#if spYear}<p class="text-sm">{spYear}</p>{/if}
+                {#if album.secondSubtitle}<p class="text-xs">{album.secondSubtitle}</p>{/if}
+            </div>
+        {/if}
+
+        {#if album.sections?.length}
+            <div class="mt-6 flex flex-col gap-6 px-6">
+                {#each album.sections as section, i (i + ":" + section.title)}
+                    <SpShelf
+                        title={section.title}
+                        items={section.items}
+                        onMore={section.moreBrowseId ? () => showMore(section) : undefined}
+                    />
+                {/each}
+            </div>
+        {/if}
+    </div>
+{/snippet}
+
+<!-- The header's filter as Spotify's search icon, opening into the box on a click and closing
+     again when it is left empty. Same `query` as TrackFilter. -->
+{#snippet spFilter()}
+    <div class="flex h-8 items-center rounded-[4px] {spSearchOpen || query ? 'w-56 bg-white/10' : 'w-8'}">
+        <button
+            class="flex size-8 shrink-0 cursor-pointer items-center justify-center text-[#b3b3b3] transition-[color,transform] duration-100 hover:text-white"
+            aria-label={t("common.search_this_album")}
+            title={t("common.search_this_album")}
+            onclick={() => (spSearchOpen = true)}
+        >
+            <HugeiconsIcon icon={Search01Icon} class="h-4 w-4" />
+        </button>
+        {#if spSearchOpen || query}
+            <input
+                bind:value={query}
+                placeholder={t("common.search_this_album")}
+                aria-label={t("common.search_this_album")}
+                class="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-[#b3b3b3]"
+                {@attach (el) => el.focus()}
+                onblur={() => !query && (spSearchOpen = false)}
+                onkeydown={(e) => {
+                    if (e.key !== "Escape") return;
+                    query = "";
+                    e.currentTarget.blur();
+                }}
+            />
+            {#if query}
+                <button
+                    class="flex size-8 shrink-0 cursor-pointer items-center justify-center text-[#b3b3b3] hover:text-white"
+                    aria-label={t("a11y.clear_search")}
+                    onclick={() => (query = "")}
+                >
+                    <HugeiconsIcon icon={Cancel01Icon} class="h-4 w-4" />
+                </button>
+            {/if}
+        {/if}
+    </div>
+{/snippet}
 
 {#if loading}
     <div class="flex h-full items-center justify-center"><LimusicLoader /></div>
 {:else if error}
     <div class="p-6"><ErrorState message={error} onRetry={() => load(id)} /></div>
 {:else if album}
+    {#if spotifyMode.on}
+        {@render spotifyAlbum(album)}
+    {:else}
     <!-- Header with the blurred album cover as a hero backdrop -->
     <div class="content-in relative overflow-hidden">
         <!-- The wash and its fade share one layer (`art-wash` on the wrapper): see HomeHero. -->
@@ -396,126 +769,14 @@
                     <HugeiconsIcon icon={MoreVerticalIcon} class="h-5 w-5" />
                 </button>
 
-                {#if menuOpen}
-                    <!-- Moved to <body>: the header clips its overflow, and a menu opened from the
-                         bottom of it would be cut off. -->
-                    <button
-                        class="fixed inset-0 z-40 cursor-default"
-                        onclick={() => (menuOpen = false)}
-                        oncontextmenu={(e) => {
-                            e.preventDefault();
-                            menuOpen = false;
-                        }}
-                        aria-label={t("a11y.close_menu")}
-                        {@attach toBody}
-                    ></button>
-                    <div
-                        class="fixed z-50 min-w-48 animate-in rounded-lg border bg-popover p-1 text-popover-foreground shadow-xl duration-150 fade-in-0 zoom-in-95"
-                        style={anchor.style}
-                        {@attach toBody}
-                        {@attach fitMenu(anchor)}
-                    >
-                        <button
-                            class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
-                            onclick={() => queue(true)}
-                        >
-                            <HugeiconsIcon
-                                icon={ArrowUpNarrowWideIcon}
-                                class="h-4 w-4"
-                            /> {t("player.play_next")}
-                        </button>
-                        <button
-                            class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
-                            onclick={() => queue(false)}
-                        >
-                            <HugeiconsIcon
-                                icon={ArrowDownWideNarrowIcon}
-                                class="h-4 w-4"
-                            /> {t("player.add_to_queue")}
-                        </button>
-                        <!-- The album's audio playlist is what a radio seeds from; an album page
-                             without one (rare) has nothing to ask YouTube for. -->
-                        {#if !isLocal && album.playlistId}
-                            <button
-                                class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
-                                onclick={radio}
-                            >
-                                <HugeiconsIcon
-                                    icon={Radio02Icon}
-                                    class="h-4 w-4"
-                                /> {t("player.start_radio")}
-                            </button>
-                        {/if}
-                        <!-- A local album too: files can go in a playlist on this machine. -->
-                        <button
-                            class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
-                            onclick={saveToPlaylist}
-                        >
-                            <HugeiconsIcon
-                                icon={PlayListAddIcon}
-                                class="h-4 w-4"
-                            /> {t("player.save_to_playlist")}
-                        </button>
-                        <button
-                            class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
-                            onclick={() => {
-                                menuOpen = false;
-                                addPick(asItem());
-                            }}
-                        >
-                            <HugeiconsIcon
-                                icon={DashboardSquare02Icon}
-                                class="h-4 w-4"
-                            /> {t("home.add_shortcut")}
-                        </button>
-                        {#if !isLocal}
-                            <button
-                                class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/10"
-                                onclick={() => {
-                                    menuOpen = false;
-                                    openShare(asItem());
-                                }}
-                            >
-                                <HugeiconsIcon
-                                    icon={Share08Icon}
-                                    class="h-4 w-4"
-                                /> {t("player.share")}
-                            </button>
-                        {/if}
-                    </div>
-                {/if}
+                {@render albumMenu(album)}
             </div>
         </div>
     </div>
 
     <!-- Numbered track list -->
     <div class="content-in p-6 pt-2">
-        <TrackSelectionBar {selection} from={album.title} />
-        {#if shown.length}
-            <!-- Its width decides which columns fit (`fitColumns`). -->
-            <div bind:clientWidth={listPx}>
-                <TrackColumns available={availCols} columns={cols} selecting={selection.active} />
-                {#each shown as item, i (JSON.stringify([item.video_id, i]))}
-                    <TrackRow
-                        song={item}
-                        {selection}
-                        selectionKey={selection.visibleKeys[i]}
-                        index={i}
-                        hideThumb
-                        columns={cols}
-                        active={item.video_id === nowId}
-                        onplay={() => playAll(i)}
-                        onAdd={() => openAddManyToPlaylist([item])}
-                    />
-                {/each}
-            </div>
-        {:else}
-            <p class="p-4 text-sm text-muted-foreground">
-                {query.trim()
-                    ? t("library.no_matching_tracks", { query: query.trim() })
-                    : t("library.empty_album")}
-            </p>
-        {/if}
+        {@render tracks(album)}
     </div>
 
     <!-- Other versions of this release, and what sits near it. Ruled off from the tracks so the
@@ -532,5 +793,6 @@
                 />
             {/each}
         </div>
+    {/if}
     {/if}
 {/if}
